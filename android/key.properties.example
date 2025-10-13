@@ -1,0 +1,12 @@
+# Copy this file to android/key.properties and fill in your values.
+# Never commit your real key.properties or keystore files to version control.
+
+storeFile=/absolute/or/relative/path/to/your-release-key.jks
+storePassword=your-store-password
+keyAlias=your-key-alias
+keyPassword=your-key-password
+
+# Tips:
+# - Generate a keystore:
+#   keytool -genkeypair -v -keystore your-release-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias your-key-alias
+# - Place the .jks file somewhere safe (e.g., android/app/ or outside the repo) and update storeFile accordingly.

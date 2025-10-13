@@ -1,0 +1,32 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../helper/appdb.dart';
+class GoalSummaryCard extends ConsumerWidget {
+  final Goal goal;
+  const GoalSummaryCard({super.key, required this.goal});
+
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return FutureBuilder<double>(
+      future: AppDb.instance.totalHoursForGoal(goal.id!),
+      builder: (context, snapshot) {
+        final hours = snapshot.data ?? 0;
+        final now = DateTime.now();
+        final remaining = goal.endDate.difference(now);
+        final daysLeft = remaining.isNegative ? 0 : remaining.inDays;
+        return Card(
+          child: ListTile(
+              leading: CircleAvatar(child: Text(daysLeft.toString())),
+              title: Text(goal.title),
+              subtitle: Text('Ends: ${DateFormat.yMMMd().format(goal.endDate)} • Total hours: ${hours.toStringAsFixed(1)}'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/goal/${goal.id}')
+          ),
+        );
+      },
+    );
+  }
+}

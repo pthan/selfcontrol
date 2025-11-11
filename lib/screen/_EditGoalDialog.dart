@@ -66,6 +66,14 @@ class _EditGoalDialogState extends State<EditGoalDialog> {
               'end_date': _end.toIso8601String(),
               'description': widget.goal.description,
             }, widget.goal.id!);
+            // Update loop_task.expire_at for all tasks under this goal
+            try {
+              final db = await AppDb.instance.db;
+              await db.rawUpdate(
+                'UPDATE loop_task SET expire_at = ? WHERE task_id IN (SELECT id FROM tasks WHERE goal_id = ?)',
+                [_end.toIso8601String(), widget.goal.id!],
+              );
+            } catch (_) {/* ignore optional sync errors */}
             if (context.mounted) Navigator.pop(context, true);
           },
           child: const Text('Save'),
@@ -74,4 +82,3 @@ class _EditGoalDialogState extends State<EditGoalDialog> {
     );
   }
 }
-

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:selfcontrol/screen/ImportExportScreen.dart';
 import 'package:selfcontrol/screen/TodoScreen.dart';
+import 'package:selfcontrol/screen/todotaskscreen.dart';
 import 'package:selfcontrol/screen/TodosListScreen.dart';
 import 'package:selfcontrol/screen/dashboard_screen.dart';
 import 'package:selfcontrol/screen/TodayWorkingScreen.dart';
@@ -56,6 +57,7 @@ class App extends ConsumerWidget {
         GoRoute(path: '/goal/:id', builder: (ctx, st) => GoalDetailScreen(goalId: int.parse(st.pathParameters['id']!))),
         GoRoute(path: '/todos', builder: (_, __) =>  TodoScreen()),
         GoRoute(path: '/todosList', builder: (_, __) =>  const TodosListScreen()),
+        GoRoute(path: '/todoTasks', builder: (_, __) =>  const TodoTaskScreen()),
         GoRoute(path: '/importExport', builder: (_, __) =>  ImportExportScreen()),
         GoRoute(path: '/todayWorking', builder: (_, __) => const TodayWorkingScreen()),
       ],

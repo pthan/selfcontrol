@@ -259,6 +259,7 @@ class _TodosListScreenState extends State<TodosListScreen> {
                     isDaily: isDaily,
                     notificationId: newId,
                     plannedMinutes: pm,
+                    taskType: t.taskType,
                   );
                   await AppDb.instance.update('todos', updated.toMap(), t.id!);
                   // Recalculate hours for old and new day
@@ -313,6 +314,7 @@ class _TodosListScreenState extends State<TodosListScreen> {
             separatorBuilder: (_, __) => const Divider(height: 0),
             itemBuilder: (_, i) {
               final t = items[i];
+              final isLoop = t.taskType == 'loop';
               return ListTile(
                 leading: Icon(t.done ? Icons.check_circle : Icons.radio_button_unchecked),
                 title: Text(t.title.isEmpty ? '(untitled)' : t.title,
@@ -336,12 +338,12 @@ class _TodosListScreenState extends State<TodosListScreen> {
                     IconButton(
                       tooltip: 'Edit',
                       icon: const Icon(Icons.edit),
-                      onPressed: () => _openEditDialog(t),
+                      onPressed: isLoop ? null : () => _openEditDialog(t),
                     ),
                     IconButton(
                       tooltip: 'Delete',
                       icon: const Icon(Icons.delete),
-                      onPressed: () async {
+                      onPressed: isLoop ? null : () async {
                         if (t.notificationId != null) {
                           await NotificationService.instance.cancel(t.notificationId!);
                         }
@@ -362,6 +364,7 @@ class _TodosListScreenState extends State<TodosListScreen> {
                     isDaily: t.isDaily,
                     notificationId: t.notificationId,
                     plannedMinutes: t.plannedMinutes,
+                    taskType: t.taskType,
                   );
                   await AppDb.instance.update('todos', updated.toMap(), t.id!);
                   await AppDb.instance.recalcWorkingHoursFor(t.dueAt);

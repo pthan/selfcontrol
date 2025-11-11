@@ -60,6 +60,8 @@ due_at TEXT NOT NULL,
 done INTEGER NOT NULL DEFAULT 0,
 is_daily INTEGER NOT NULL DEFAULT 0,
 notification_id INTEGER,
+task_type TEXT NOT NULL DEFAULT 'normal',
+planned_minutes INTEGER,
 FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE SET NULL
 );
 ''');
@@ -94,6 +96,25 @@ id INTEGER PRIMARY KEY AUTOINCREMENT,
 date TEXT NOT NULL,
 planned_hours REAL NOT NULL DEFAULT 0,
 actual_hours REAL NOT NULL DEFAULT 0
+);
+''');
+
+    // Loop tasks: recurring helpers for daily or goal-based everyday tasks
+    await db.execute('''
+CREATE TABLE loop_task(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+task_id INTEGER,
+title TEXT NOT NULL,
+total_working_hr REAL,
+goal TEXT,
+task TEXT,
+start_time TEXT NOT NULL,
+end_time TEXT,
+expire_at TEXT,
+is_forever INTEGER NOT NULL DEFAULT 0,
+status TEXT NOT NULL DEFAULT 'running',
+start_at TEXT,
+FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 ''');
   }
@@ -188,6 +209,11 @@ dismissed_until TEXT
     if (!hasPlannedMinutes) {
       await db.execute('ALTER TABLE todos ADD COLUMN planned_minutes INTEGER');
     }
+    // Add todos.task_type to distinguish loop-generated vs normal
+    final hasTaskType = todosCols.any((c) => (c['name'] as String?) == 'task_type');
+    if (!hasTaskType) {
+      await db.execute("ALTER TABLE todos ADD COLUMN task_type TEXT NOT NULL DEFAULT 'normal'");
+    }
     // Ensure working_hr table exists
     final whInfo = await db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='working_hr'");
     if (whInfo.isEmpty) {
@@ -231,6 +257,100 @@ HAVING c > 1
     }
     // Ensure unique index afterwards
     await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_working_hr_date ON working_hr(date)");
+
+    // Ensure loop_task table exists
+    final ltInfo = await db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='loop_task'");
+    if (ltInfo.isEmpty) {
+      await db.execute('''
+CREATE TABLE loop_task(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+task_id INTEGER,
+title TEXT NOT NULL,
+total_working_hr REAL,
+goal TEXT,
+task TEXT,
+start_time TEXT NOT NULL,
+end_time TEXT,
+expire_at TEXT,
+is_forever INTEGER NOT NULL DEFAULT 0,
+status TEXT NOT NULL DEFAULT 'running',
+start_at TEXT,
+FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+''');
+    }
+    // Ensure loop_task.status and loop_task.start_at columns exist
+    final ltCols = await db.rawQuery('PRAGMA table_info(loop_task)');
+    final hasStatus = ltCols.any((c) => (c['name'] as String?) == 'status');
+    if (!hasStatus) {
+      await db.execute("ALTER TABLE loop_task ADD COLUMN status TEXT NOT NULL DEFAULT 'running'");
+    }
+    final hasStartAt = ltCols.any((c) => (c['name'] as String?) == 'start_at');
+    if (!hasStartAt) {
+      await db.execute('ALTER TABLE loop_task ADD COLUMN start_at TEXT');
+    }
+  }
+
+  // Ensure today's to-dos exist for all running loop tasks.
+  // Picks tasks with (is_forever = 1 OR expire_at >= today) AND (start_at IS NULL OR start_at <= today)
+  // Schedules at today's date using the time-of-day from start_time.
+  // planned_minutes is derived from total_working_hr when present.
+  Future<void> ensureLoopTodosForToday() async {
+    final dbi = await db;
+    final now = DateTime.now();
+    final dayStart = DateTime(now.year, now.month, now.day);
+    final dayEnd = dayStart.add(const Duration(days: 1));
+    final rows = await dbi.rawQuery('''
+SELECT * FROM loop_task
+WHERE status = 'running'
+  AND (
+       is_forever = 1
+       OR (expire_at IS NOT NULL AND expire_at >= ?)
+  )
+  AND (start_at IS NULL OR start_at <= ?)
+''', [dayStart.toIso8601String(), dayStart.toIso8601String()]);
+
+    for (final r in rows) {
+      try {
+        final String title = (r['title'] as String?) ?? 'EveryDay Task';
+        final String? startTimeStr = r['start_time'] as String?;
+        DateTime dueAt;
+        if (startTimeStr != null) {
+          final st = DateTime.tryParse(startTimeStr);
+          if (st != null) {
+            dueAt = DateTime(dayStart.year, dayStart.month, dayStart.day, st.hour, st.minute);
+          } else {
+            dueAt = dayStart.add(const Duration(hours: 9)); // default 9:00
+          }
+        } else {
+          dueAt = dayStart.add(const Duration(hours: 9));
+        }
+        // Avoid duplicates for same title on the same day
+        final exists = await dbi.query('todos',
+            where: 'is_daily = 1 AND title = ? AND due_at >= ? AND due_at < ?',
+            whereArgs: [title, dayStart.toIso8601String(), dayEnd.toIso8601String()],
+            limit: 1);
+        if (exists.isNotEmpty) continue;
+        final double? totalHr = (r['total_working_hr'] as num?)?.toDouble();
+        final int? plannedMinutes = totalHr != null ? (totalHr * 60).round() : null;
+        await dbi.insert('todos', {
+          'task_id': null,
+          'title': title,
+          'due_at': dueAt.toIso8601String(),
+          'done': 0,
+          'is_daily': 1,
+          'notification_id': null,
+          'task_type': 'loop',
+          'planned_minutes': plannedMinutes,
+        });
+      } catch (e) {
+        debugPrint('ensureLoopTodosForToday insert failed: $e');
+      }
+    }
+    // Update planned/actual aggregates for today
+    try {
+      await recalcWorkingHoursFor(dayStart);
+    } catch (_) {}
   }
 
   // Policy helpers

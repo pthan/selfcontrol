@@ -133,6 +133,42 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
           .toList(),
     );
 
+    // Loop tasks
+    final lt = await db.query('loop_task');
+    await sheetFrom(
+      'loop_task',
+      [
+        'id',
+        'task_id',
+        'title',
+        'total_working_hr',
+        'goal',
+        'task',
+        'start_time',
+        'end_time',
+        'expire_at',
+        'is_forever',
+        'status',
+        'start_at',
+      ],
+      lt
+          .map((m) => [
+                m['id'],
+                m['task_id'],
+                m['title'],
+                m['total_working_hr'],
+                m['goal'],
+                m['task'],
+                m['start_time'],
+                m['end_time'],
+                m['expire_at'],
+                m['is_forever'],
+                m['status'],
+                m['start_at'],
+              ])
+          .toList(),
+    );
+
     // Note: Skip exporting Accounts as requested.
 
     // Policy (single logical row id=1)
@@ -279,6 +315,7 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
       'tasks',
       'progress_logs',
       'working_hr',
+      'loop_task',
       'policy',
       'achievements',
     ];
@@ -449,6 +486,30 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
         });
+
+        await importWithTxn('loop_task', (h, r) async {
+          final m = {
+            for (var i = 0; i < h.length; i++) _unwrapCell(h[i]?.value)?.toString(): _unwrapCell(r[i]?.value)
+          };
+          await txn.insert(
+            'loop_task',
+            {
+              'id': _asInt(m['id'], defaultValue: 0) == 0 ? null : _asInt(m['id']),
+              'task_id': _asInt(m['task_id'], defaultValue: 0) == 0 ? null : _asInt(m['task_id']),
+              'title': m['title']?.toString(),
+              'total_working_hr': _asDouble(m['total_working_hr']),
+              'goal': m['goal']?.toString(),
+              'task': m['task']?.toString(),
+              'start_time': m['start_time']?.toString(),
+              'end_time': m['end_time']?.toString(),
+              'expire_at': m['expire_at']?.toString(),
+              'is_forever': _asInt(m['is_forever'], defaultValue: 0),
+              'status': (m['status']?.toString() ?? 'running'),
+              'start_at': m['start_at']?.toString(),
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        });
       });
     } catch (e) {
       if (mounted) {
@@ -535,13 +596,13 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
             ElevatedButton.icon(
               onPressed: _importing ? null : () => _exportExcel(context),
               icon: const Icon(Icons.file_download),
-              label: const Text('Export (Goals, Tasks, Progress, Working Hours, Policy, Achievements)'),
+              label: const Text('Export (Goals, Tasks, Progress, Working Hours, Loop Tasks, Policy, Achievements)'),
             ),
             const SizedBox(height: 12),
             ElevatedButton.icon(
               onPressed: _importing ? null : () => _importExcel(context),
               icon: const Icon(Icons.file_upload),
-              label: const Text('Import (Goals, Tasks, Progress, Working Hours, Policy, Achievements)'),
+              label: const Text('Import (Goals, Tasks, Progress, Working Hours, Loop Tasks, Policy, Achievements)'),
             ),
           ],
         ),

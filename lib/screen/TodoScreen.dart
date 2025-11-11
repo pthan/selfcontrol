@@ -29,6 +29,8 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
   int? _taskId;
   bool _isDaily = false; // false: Goal/Task, true: Daily activity
   bool _alarmRequired = false; // user decides whether to set an alarm
+  bool _dailyEveryday = false; // for Daily Activity: save as EveryDay loop task
+  bool _goalEveryday = false; // for Goal/Task: save as Everyday goal Task
 
   @override
   void dispose() {
@@ -41,6 +43,17 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
     super.initState();
     _initGoals();
     _initDefaultDueAt();
+    // Generate today's to-dos from loop tasks
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        await AppDb.instance.ensureLoopTodosForToday();
+        if (mounted) {
+          // Refresh today's list and recompute next default
+          ref.invalidate(todosTodayProvider);
+          await _initDefaultDueAt();
+        }
+      } catch (_) {}
+    });
   }
 
   Future<void> _initGoals() async {
@@ -124,6 +137,11 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
             tooltip: 'Open Full List',
             icon: const Icon(Icons.view_list),
             onPressed: () => context.push('/todosList'),
+          ),
+          IconButton(
+            tooltip: 'EveryDay Tasks',
+            icon: const Icon(Icons.repeat),
+            onPressed: () => context.push('/todoTasks'),
           ),
         ],
       ),
@@ -214,7 +232,18 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                     TextButton(
                       onPressed: () async {
                         final initial = TimeOfDay.fromDateTime(_endAt ?? _dueAt.add(const Duration(hours: 1)));
-                        final tod = await showTimePicker(context: context, initialTime: initial);
+                        final tod = await showTimePicker(
+                          context: context,
+                          initialTime: initial,
+                          initialEntryMode: TimePickerEntryMode.dial,
+                          builder: (ctx, child) {
+                            final mq = MediaQuery.of(ctx);
+                            return MediaQuery(
+                              data: mq.copyWith(alwaysUse24HourFormat: false),
+                              child: child ?? const SizedBox.shrink(),
+                            );
+                          },
+                        );
                         if (tod != null) {
                           final candidate = DateTime(_dueAt.year, _dueAt.month, _dueAt.day, tod.hour, tod.minute);
                           // If selected time is before due, assume next day
@@ -243,6 +272,24 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                   onChanged: (v) => setState(() => _alarmRequired = v ?? false),
                   title: const Text('Set alarm'),
                 ),
+                const SizedBox(height: 8),
+                // Loop options depending on selection
+                if (_isDaily)
+                  CheckboxListTile(
+                    value: _dailyEveryday,
+                    onChanged: (v) => setState(() => _dailyEveryday = v ?? false),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('EveryDay'),
+                  )
+                else
+                  CheckboxListTile(
+                    value: _goalEveryday,
+                    onChanged: (v) => setState(() => _goalEveryday = v ?? false),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('Everyday goal Task'),
+                  ),
                 const SizedBox(height: 8),
                 if (!_isDaily)
                   Column(
@@ -324,6 +371,32 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                       return;
                     }
 
+                    // Prevent overlap: if new start falls within [start, end) of another today's to-do
+                    try {
+                      final dayStart = DateTime(_dueAt.year, _dueAt.month, _dueAt.day);
+                      final dayEnd = dayStart.add(const Duration(days: 1));
+                      final rows = await (await AppDb.instance.db).rawQuery(
+                        'SELECT * FROM todos WHERE due_at >= ? AND due_at < ? ORDER BY due_at ASC',
+                        [dayStart.toIso8601String(), dayEnd.toIso8601String()],
+                      );
+                      for (final m in rows) {
+                        final item = TodoItem.fromMap(m);
+                        final s = item.dueAt;
+                        final e = (item.plannedMinutes != null && item.plannedMinutes! > 0)
+                            ? item.dueAt.add(Duration(minutes: item.plannedMinutes!))
+                            : item.dueAt; // zero-length -> only exact match (already handled above)
+                        final overlaps = _dueAt.isAfter(s) && _dueAt.isBefore(e);
+                        if (overlaps) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Start time overlaps another task from ${DateFormat.Hm().format(s)} to ${DateFormat.Hm().format(e)}')),
+                            );
+                          }
+                          return;
+                        }
+                      }
+                    } catch (_) {}
+
                     final taskTitle = (!_isDaily && _taskId != null)
                         ? (_tasks.firstWhere((t) => t.id == _taskId!).title)
                         : null;
@@ -368,17 +441,55 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                     } else {
                       plannedMinutes = (_plannedMinutes != null && _plannedMinutes! > 0) ? _plannedMinutes : null;
                     }
-                    await AppDb.instance.insert(
-                      'todos',
-                      TodoItem(
-                        taskId: _isDaily ? null : _taskId,
-                        title: _title.text.trim().isEmpty && (!_isDaily && _taskId != null) ? bodyText : _title.text.trim(),
-                        dueAt: _dueAt,
-                        isDaily: _isDaily,
-                        notificationId: id,
-                        plannedMinutes: plannedMinutes,
-                      ).toMap(),
-                    );
+                  await AppDb.instance.insert(
+                    'todos',
+                    TodoItem(
+                      taskId: _isDaily ? null : _taskId,
+                      title: _title.text.trim().isEmpty && (!_isDaily && _taskId != null) ? bodyText : _title.text.trim(),
+                      dueAt: _dueAt,
+                      isDaily: _isDaily,
+                      notificationId: id,
+                      plannedMinutes: plannedMinutes,
+                      taskType: 'normal',
+                    ).toMap(),
+                  );
+                    // Create/Update loop_task when requested
+                    try {
+                      final totalHr = (plannedMinutes != null && plannedMinutes > 0) ? (plannedMinutes / 60.0) : null;
+                      final endTime = (plannedMinutes != null && plannedMinutes > 0) ? _dueAt.add(Duration(minutes: plannedMinutes)) : _endAt;
+                      if (_isDaily && _dailyEveryday) {
+                        await AppDb.instance.insert('loop_task', {
+                          'task_id': null,
+                          'title': _title.text.trim().isEmpty ? (taskTitle ?? 'Daily Task') : _title.text.trim(),
+                          'total_working_hr': totalHr,
+                          'goal': null,
+                          'task': null,
+                          'start_time': _dueAt.toIso8601String(),
+                          'end_time': endTime?.toIso8601String(),
+                          'expire_at': null,
+                          'is_forever': 1,
+                          'status': 'running',
+                          'start_at': DateTime(_dueAt.year, _dueAt.month, _dueAt.day).toIso8601String(),
+                        });
+                      }
+                      if (!_isDaily && _goalEveryday && _goalId != null) {
+                        final goal = _goals.firstWhere((g) => g.id == _goalId!);
+                        final taskTitleSel = (_taskId != null) ? (_tasks.firstWhere((t) => t.id == _taskId!).title) : null;
+                        await AppDb.instance.insert('loop_task', {
+                          'task_id': _taskId,
+                          'title': _title.text.trim().isEmpty ? (taskTitleSel ?? bodyText) : _title.text.trim(),
+                          'total_working_hr': totalHr,
+                          'goal': goal.title,
+                          'task': taskTitleSel,
+                          'start_time': _dueAt.toIso8601String(),
+                          'end_time': endTime?.toIso8601String(),
+                          'expire_at': goal.endDate.toIso8601String(),
+                          'is_forever': 0,
+                          'status': 'running',
+                          'start_at': DateTime(_dueAt.year, _dueAt.month, _dueAt.day).toIso8601String(),
+                        });
+                      }
+                    } catch (_) {/* ignore loop_task errors to not block todo creation */}
                     // Update aggregated working hours for this day
                     await AppDb.instance.recalcWorkingHoursFor(_dueAt);
                     // Trigger immediate refresh of today's list for UI and next default
@@ -401,6 +512,8 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         _endAt = null;
                         _isDaily = false;
                         _alarmRequired = false;
+                        _dailyEveryday = false;
+                        _goalEveryday = false;
                       });
                     } catch (_) {
                       setState(() {
@@ -410,6 +523,8 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         _endAt = null;
                         _isDaily = false;
                         _alarmRequired = false;
+                        _dailyEveryday = false;
+                        _goalEveryday = false;
                       });
                     }
                     if (context.mounted) {
@@ -536,7 +651,18 @@ extension on _TodoScreenState {
                       TextButton(
                         onPressed: () async {
                           final initial = TimeOfDay.fromDateTime(endAt ?? dueAt.add(const Duration(hours: 1)));
-                          final tod = await showTimePicker(context: context, initialTime: initial);
+                          final tod = await showTimePicker(
+                            context: context,
+                            initialTime: initial,
+                            initialEntryMode: TimePickerEntryMode.dial,
+                            builder: (ctx, child) {
+                              final mq = MediaQuery.of(ctx);
+                              return MediaQuery(
+                                data: mq.copyWith(alwaysUse24HourFormat: false),
+                                child: child ?? const SizedBox.shrink(),
+                              );
+                            },
+                          );
                           if (tod != null) {
                             final candidate = DateTime(dueAt.year, dueAt.month, dueAt.day, tod.hour, tod.minute);
                             final fixed = candidate.isBefore(dueAt) ? candidate.add(const Duration(days: 1)) : candidate;
@@ -590,6 +716,7 @@ extension on _TodoScreenState {
                   done: t.done,
                   notificationId: newId,
                   plannedMinutes: pm,
+                  taskType: t.taskType,
                 );
                 await AppDb.instance.update('todos', updated.toMap(), t.id!);
                 // Recalculate for old and new dates in case date changed

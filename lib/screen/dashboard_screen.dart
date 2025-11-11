@@ -16,6 +16,13 @@ class DashboardScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Ensure today's loop tasks are materialized as to-dos so summary can reflect planned hours
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        await AppDb.instance.ensureLoopTodosForToday();
+        // No direct provider here; TodayTodosCard will pull updated provider when its tab is viewed
+      } catch (_) {}
+    });
     final goals = ref.watch(goalsProvider);
     return DefaultTabController(
       length: 3,

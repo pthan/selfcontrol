@@ -94,7 +94,7 @@ class _TaskTileState extends State<TaskTile> {
                 subtitle: Builder(builder: (_) {
                   final planned = _task!.plannedHours;
                   if (planned == null || planned <= 0) {
-                    return Text('Total: ${total.toStringAsFixed(1)} h • No plan');
+                    return Text('Total: ${total.toStringAsFixed(1)} h | No plan');
                   }
                   final ratio = (planned > 0) ? (total / planned).clamp(0.0, 1.0) : 0.0;
                   final remainingHrs = (planned - total).clamp(0, double.infinity);
@@ -152,33 +152,54 @@ class _TaskTileState extends State<TaskTile> {
                       children: [
                         OutlinedButton(
                           onPressed: () async {
-                            await AppDb.instance.insert(
-                              'progress_logs',
-                              ProgressLog(taskId: _task!.id!, date: DateTime.now(), hours: 0.25).toMap(),
-                            );
-                            setState(() {});
+                            try {
+                              await AppDb.instance.insert(
+                                'progress_logs',
+                                ProgressLog(taskId: _task!.id!, date: DateTime.now(), hours: 0.25).toMap(),
+                              );
+                              await AppDb.instance.recalcWorkingHoursFor(DateTime.now());
+                              setState(() {});
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
+                              }
+                            }
                           },
                           child: const Text('+15 min'),
                         ),
                         const SizedBox(width: 8),
                         OutlinedButton(
                           onPressed: () async {
-                            await AppDb.instance.insert(
-                              'progress_logs',
-                              ProgressLog(taskId: _task!.id!, date: DateTime.now(), hours: 0.5).toMap(),
-                            );
-                            setState(() {});
+                            try {
+                              await AppDb.instance.insert(
+                                'progress_logs',
+                                ProgressLog(taskId: _task!.id!, date: DateTime.now(), hours: 0.5).toMap(),
+                              );
+                              await AppDb.instance.recalcWorkingHoursFor(DateTime.now());
+                              setState(() {});
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
+                              }
+                            }
                           },
                           child: const Text('+30 min'),
                         ),
                         const SizedBox(width: 8),
                         OutlinedButton(
                           onPressed: () async {
-                            await AppDb.instance.insert(
-                              'progress_logs',
-                              ProgressLog(taskId: _task!.id!, date: DateTime.now(), hours: 0.75).toMap(),
-                            );
-                            setState(() {});
+                            try {
+                              await AppDb.instance.insert(
+                                'progress_logs',
+                                ProgressLog(taskId: _task!.id!, date: DateTime.now(), hours: 0.75).toMap(),
+                              );
+                              await AppDb.instance.recalcWorkingHoursFor(DateTime.now());
+                              setState(() {});
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
+                              }
+                            }
                           },
                           child: const Text('+45 min'),
                         ),
@@ -197,27 +218,35 @@ class _TaskTileState extends State<TaskTile> {
                               const SnackBar(content: Text('Enable notifications to receive alarms')),
                             );
                           }
-                          final id = await NotificationService.instance
-                              .scheduleNotification(
-                            title: _task!.title,
-                            body: 'Task: ' + _task!.title,
-                            when: dt,
-                          );
-                          await AppDb.instance.insert(
-                            'todos',
-                            TodoItem(
-                              taskId: _task!.id!,
+                          try {
+                            final id = await NotificationService.instance
+                                .scheduleNotification(
                               title: _task!.title,
-                              dueAt: dt,
-                              notificationId: id,
-                            ).toMap(),
-                          );
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Reminder scheduled'),
-                              ),
+                              body: 'Task: ' + _task!.title,
+                              when: dt,
                             );
+                            await AppDb.instance.insert(
+                              'todos',
+                              TodoItem(
+                                taskId: _task!.id!,
+                                title: _task!.title,
+                                dueAt: dt,
+                                notificationId: id,
+                              ).toMap(),
+                            );
+                            // Recompute planned hours for that day
+                            await AppDb.instance.recalcWorkingHoursFor(dt);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Reminder scheduled'),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
+                            }
                           }
                         },
                         icon: const Icon(Icons.alarm_add),

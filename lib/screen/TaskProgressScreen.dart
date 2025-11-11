@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../helper/appdb.dart';
@@ -23,7 +23,7 @@ class TaskProgressScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Progress • $taskTitle')),
+      appBar: AppBar(title: Text('Progress â€¢ $taskTitle')),
       body: FutureBuilder<List<dynamic>>(
         future: Future.wait([_load(), _total()]),
         builder: (context, s) {
@@ -52,7 +52,7 @@ class TaskProgressScreen extends StatelessWidget {
                 if (dur.isEmpty) dur = '0 m';
                 return Card(
                   child: ListTile(
-                    title: Text('${DateFormat.yMMMd().add_Hm().format(e.date)} • $dur'),
+                    title: Text('${DateFormat.yMMMd().add_Hm().format(e.date)} â€¢ $dur'),
                     subtitle: (e.remark == null || e.remark!.isEmpty) ? null : Text(e.remark!),
                   ),
                 );
@@ -64,4 +64,6 @@ class TaskProgressScreen extends StatelessWidget {
     );
   }
 }
+
+
 

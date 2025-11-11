@@ -1,5 +1,8 @@
-import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+﻿import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' hide TextDirection; // avoid name clash with intl's TextDirection
+import 'package:go_router/go_router.dart';
+import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 import '../helper/appdb.dart';
 
@@ -47,8 +50,21 @@ SELECT t.id as task_id,
     final todayGoals = todayByGoal.length;
 
     final weekDaily = await db.dailyTotals(weekStart, todayEnd);
+    // Last 7 days inclusive of today
+    final chartStart = todayStart.subtract(const Duration(days: 6));
+    final workingSeries = await db.workingHoursBetween(chartStart, todayEnd);
     final monthDaily = await db.dailyTotals(monthStart, monthEnd);
     final allTotal = await db.totalHoursAll();
+    final policy = await db.getPolicy();
+    final policyDailyPlanHours = (policy['daily_hours'] as num?)?.toDouble() ?? 0.0;
+    // Sum planned minutes from todos due today
+    final pmRows = await (await db.db).rawQuery(
+      'SELECT COALESCE(SUM(planned_minutes),0) as pm FROM todos WHERE due_at >= ? AND due_at < ? AND planned_minutes IS NOT NULL',
+      [todayStart.toIso8601String(), todayEnd.toIso8601String()],
+    );
+    final pm = (pmRows.first['pm'] as num?)?.toInt() ?? 0;
+    final todosPlanHours = (pm / 60.0);
+    final dailyPlanHours = todosPlanHours > 0 ? todosPlanHours : policyDailyPlanHours;
 
     return {
       'todayByGoal': todayByGoal,
@@ -58,11 +74,16 @@ SELECT t.id as task_id,
       'todayByTask': todayByTask,
       'monthDaily': monthDaily,
       'allTotal': allTotal,
+      'dailyPlanHours': dailyPlanHours,
+      'todosPlanHours': todosPlanHours,
+      'policyPlanHours': policyDailyPlanHours,
       'todayStart': todayStart,
       'weekStart': weekStart,
+      'chartStart': chartStart,
       'todayEnd': todayEnd,
       'monthStart': monthStart,
       'monthEnd': monthEnd,
+      'workingHr': workingSeries,
     };
   }
 
@@ -82,10 +103,27 @@ SELECT t.id as task_id,
         final weekDaily = List<Map<String, Object?>>.from(data['weekDaily']);
         final todayByTask = List<Map<String, Object?>>.from(data['todayByTask']);
         final monthDaily = List<Map<String, Object?>>.from(data['monthDaily']);
+        final workingHr = List<Map<String, Object?>>.from(data['workingHr']);
+        // Use policy daily hours as the planned baseline, show actual from todos
+        final policyPlanHours = data['policyPlanHours'] as double;
+        double whTodayPlanned = policyPlanHours;
+        // Compute today's actual from series
+        final todayKey = DateFormat('yyyy-MM-dd').format(DateTime.now());
+        double whTodayActual = 0.0;
+        for (final r in workingHr) {
+          if ((r['d'] as String?) == todayKey) {
+            final a = r['actual_hours'];
+            whTodayActual = (a is num) ? a.toDouble() : double.tryParse(a.toString()) ?? 0.0;
+            break;
+          }
+        }
         final allTotal = data['allTotal'] as double;
+        final dailyPlanHours = data['dailyPlanHours'] as double;
+        final todosPlanHours = data['todosPlanHours'] as double;
 
+        final bottomInset = MediaQuery.of(context).padding.bottom;
         return ListView(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + bottomInset + 96),
           children: [
             Row(
               children: [
@@ -100,18 +138,35 @@ SELECT t.id as task_id,
             const SizedBox(height: 8),
             _TotalCard(allTotal: allTotal),
             const SizedBox(height: 8),
+            _DailyPlanVsActualCard(plan: dailyPlanHours, actual: todayTotal),
+            if (todosPlanHours <= 0 && policyPlanHours > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Using policy daily hours: ${policyPlanHours.toStringAsFixed(1)} h', style: Theme.of(context).textTheme.labelSmall),
+              ),
+            const SizedBox(height: 8),
             _TodayCard(total: todayTotal, byGoal: todayByGoal, goalsCount: todayGoals),
             const SizedBox(height: 8),
             _TodayTasksCard(rows: todayByTask),
             const SizedBox(height: 8),
             _BarsSectionTarget(
-              title: 'Last 7 Days (vs 10h)',
+              title: 'Last 7 Days (vs ${policyPlanHours.toStringAsFixed(0)}h)',
               series: weekDaily,
               start: data['weekStart'] as DateTime,
-              targetHours: 10.0,
+              targetHours: policyPlanHours,
             ),
             const SizedBox(height: 8),
             _BarsSection(title: 'This Month', series: monthDaily),
+            const SizedBox(height: 8),
+            _WorkingHoursTodayCard(planned: whTodayPlanned, actual: whTodayActual),
+            const SizedBox(height: 8),
+            _WorkingHoursChartCard(
+              title: 'Working Hours (Recent Days, vs ${policyPlanHours.toStringAsFixed(1)}h)',
+              series: workingHr,
+              start: data['chartStart'] as DateTime,
+              daysCount: 7,
+              targetHours: policyPlanHours,
+            ),
           ],
         );
       },
@@ -546,6 +601,59 @@ class _TotalCard extends StatelessWidget {
   }
 }
 
+class _DailyPlanVsActualCard extends StatelessWidget {
+  final double plan;
+  final double actual;
+  const _DailyPlanVsActualCard({required this.plan, required this.actual});
+
+  @override
+  Widget build(BuildContext context) {
+    final met = plan > 0 && actual >= plan;
+    final remaining = plan > 0 ? (plan - actual).clamp(0.0, double.infinity) : 0.0;
+    final ratio = plan > 0 ? (actual / plan).clamp(0.0, 1.0) : 0.0;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text("Today's Plan vs Actual", style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: ratio,
+                      minHeight: 10,
+                      backgroundColor: Colors.grey.shade300,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 160,
+                  child: Text(
+                    plan > 0
+                        ? '${actual.toStringAsFixed(1)} / ${plan.toStringAsFixed(1)} h\nRemaining: ${remaining.toStringAsFixed(1)} h'
+                        : 'Actual: ${actual.toStringAsFixed(1)} h\nPlan not set',
+                    textAlign: TextAlign.right,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(met ? Icons.check_circle : Icons.schedule,
+                    color: met ? Colors.green : Colors.orange, size: 16),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TodayCard extends StatelessWidget {
   final double total;
   final List<Map<String, Object?>> byGoal;
@@ -569,7 +677,7 @@ class _TodayCard extends StatelessWidget {
           children: [
             Text('Today', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            Text('Goals updated: $goalsCount • Total: $h h $m m'),
+            Text('Goals updated: $goalsCount | Total: $h h $m m'),
             const SizedBox(height: 8),
             if (byGoal.isEmpty) const Text('No progress yet today.')
             else ...byGoal
@@ -693,11 +801,11 @@ class _BarsSectionTarget extends StatelessWidget {
                     const SizedBox(width: 8),
                     SizedBox(
                       width: 140,
-                      child: Text(
-                        '${v.toStringAsFixed(1)} / ${targetHours.toStringAsFixed(1)} h\n${pct}% • Remaining: ${remaining.toStringAsFixed(1)} h',
-                        textAlign: TextAlign.right,
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
+              child: Text(
+                '${v.toStringAsFixed(1)} / ${targetHours.toStringAsFixed(1)} h\nProgress: ${pct}% | Remaining: ${remaining.toStringAsFixed(1)} h',
+                textAlign: TextAlign.right,
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
                     ),
                     const SizedBox(width: 6),
                     Icon(met ? Icons.check_circle : Icons.cancel,
@@ -750,7 +858,7 @@ class _TodayTasksCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('$goal • $task', maxLines: 1, overflow: TextOverflow.ellipsis),
+                    Text('$goal | $task', maxLines: 1, overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 6),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(6),
@@ -806,5 +914,452 @@ class _BarRow extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _WorkingHoursChartCard extends StatefulWidget {
+  final String title;
+  final List<Map<String, Object?>> series; // keys: d (yyyy-MM-dd), planned_hours, actual_hours
+  final DateTime start; // window start
+  final int daysCount; // number of days to render (enables horizontal scroll)
+  final double targetHours; // policy daily goal baseline
+  const _WorkingHoursChartCard({required this.title, required this.series, required this.start, this.daysCount = 7, required this.targetHours});
+
+  @override
+  State<_WorkingHoursChartCard> createState() => _WorkingHoursChartCardState();
+}
+
+class _WorkingHoursChartCardState extends State<_WorkingHoursChartCard> {
+  int? _selectedIndex;
+
+  double _niceUpperBound(double v) {
+    // Round up to a human-friendly number: 1,2,2.5,5,10 * 10^k
+    if (v <= 0) return 1.0;
+    final k = (math.log(v) / math.ln10).floor();
+    final pow10 = math.pow(10, k).toDouble();
+    final n = v / pow10;
+    double m;
+    if (n <= 1) m = 1;
+    else if (n <= 2) m = 2;
+    else if (n <= 2.5) m = 2.5;
+    else if (n <= 5) m = 5;
+    else m = 10;
+    return m * pow10;
+  }
+
+  List<double> _niceTicks(double maxVal) {
+    final top = _niceUpperBound(maxVal);
+    final step = top / 4; // 4 grid lines above baseline
+    return [step, step * 2, step * 3, step * 4];
+  }
+
+  double _asDouble(dynamic v) {
+    if (v == null) return 0.0;
+    if (v is double) return v;
+    if (v is int) return v.toDouble();
+    return double.tryParse(v.toString()) ?? 0.0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Build day-indexed maps from working_hr rows
+    final Map<String, double> planned = {};
+    final Map<String, double> actual = {};
+    for (final r in widget.series) {
+      final d = r['d'] as String?;
+      if (d == null) continue;
+      planned[d] = _asDouble(r['planned_hours']);
+      actual[d] = _asDouble(r['actual_hours']);
+    }
+    final days = List.generate(widget.daysCount, (i) => widget.start.add(Duration(days: i)));
+    final labels = <String>[];
+    for (int i = 0; i < days.length; i++) {
+      final d = days[i];
+      if (i == days.length - 1) {
+        labels.add(DateFormat('MMM d').format(d)); // today label with month
+      } else {
+        labels.add(DateFormat('d').format(d)); // previous days as day-of-month only
+      }
+    }
+    // Use planned/actual directly from working_hr table per day
+    final pVals = <double>[];
+    final aVals = <double>[];
+    double maxV = 0.0;
+    for (int i = 0; i < days.length; i++) {
+      final d = days[i];
+      final key = DateFormat('yyyy-MM-dd').format(d);
+      final pv = planned[key] ?? 0.0; // per-day planned from table
+      final av = actual[key] ?? 0.0; // per-day actual
+      pVals.add(pv);
+      aVals.add(av);
+      if (pv > maxV) maxV = pv;
+      if (av > maxV) maxV = av;
+    }
+    if (maxV <= 0) maxV = 1.0;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            LayoutBuilder(builder: (ctx, cons) {
+              final width = cons.maxWidth;
+              const leftPad = 44.0;
+              const rightPad = 24.0; // extra space so today's tooltip doesn't clip
+              final chartW = width - leftPad - rightPad;
+              final stepX = chartW / (labels.length - 1);
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) {
+                  final dx = d.localPosition.dx;
+                  final idx = ((dx - leftPad) / stepX).round().clamp(0, labels.length - 1);
+                  setState(() => _selectedIndex = idx);
+                },
+                child: SizedBox(
+                  height: 220,
+                  width: double.infinity,
+                  child: _LineChart(
+                    labels: labels,
+                    // Draw Actual first, then Planned on top so targets remain visible when equal
+                    series: [
+                      _Series(name: 'Actual', color: Colors.blue, values: aVals),
+                      // Draw Planned as a regular line (no step) to match Actual’s style
+                      _Series(name: 'Planned', color: Colors.orange, values: pVals, step: false),
+                    ],
+                    // Fixed 15h scale to match requested ticks 1,3,5,8,10,15
+                    maxY: 15.0,
+                    labelColor: Theme.of(context).colorScheme.onSurface.withOpacity(0.72),
+                    gridColor: Theme.of(context).colorScheme.onSurface.withOpacity(0.25),
+                    selectedIndex: _selectedIndex,
+                    ticks: null, // use fixed ticks 1,3,5,8,10,15
+                  ),
+                ),
+              );
+            }),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              children: const [
+                _LegendDot(color: Colors.orange, label: 'Planned'),
+                _LegendDot(color: Colors.blue, label: 'Actual'),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkingHoursTodayCard extends StatelessWidget {
+  final double planned;
+  final double actual;
+  const _WorkingHoursTodayCard({required this.planned, required this.actual});
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = planned > 0 ? (actual / planned).clamp(0.0, 1.0) : 0.0;
+    final met = planned > 0 && actual >= planned;
+    final remaining = (planned - actual).clamp(0.0, double.infinity);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => context.push('/todayWorking'),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text("Today's Working Hours", style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: ratio,
+                      minHeight: 10,
+                      backgroundColor: Colors.grey.shade300,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 160,
+                  child: Text(
+                    planned > 0
+                        ? '${actual.toStringAsFixed(1)} / ${planned.toStringAsFixed(1)} h\nRemaining: ${remaining.toStringAsFixed(1)} h'
+                        : 'Actual: ${actual.toStringAsFixed(1)} h\nPlan not set',
+                    textAlign: TextAlign.right,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(met ? Icons.check_circle : Icons.schedule,
+                    color: met ? Colors.green : Colors.orange, size: 16),
+              ],
+            ),
+          ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LegendDot extends StatelessWidget {
+  final Color color;
+  final String label;
+  const _LegendDot({required this.color, required this.label});
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        const SizedBox(width: 6),
+        Text(label, style: Theme.of(context).textTheme.labelSmall),
+      ],
+    );
+  }
+}
+
+class _Series {
+  final String name;
+  final Color color;
+  final List<double> values; // length = 7
+  final bool step; // whether to draw with step/stair style
+  const _Series({required this.name, required this.color, required this.values, this.step = false});
+}
+
+class _LineChart extends StatelessWidget {
+  final List<String> labels; // x-axis labels
+  final List<_Series> series; // series to draw
+  final double maxY; // maximum value to scale
+  final Color labelColor;
+  final Color gridColor;
+  final int? selectedIndex; // show labels when tapped
+  final List<double>? ticks; // custom y ticks (above baseline)
+  const _LineChart({required this.labels, required this.series, required this.maxY, required this.labelColor, required this.gridColor, this.selectedIndex, this.ticks});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _LineChartPainter(labels: labels, series: series, maxY: maxY, labelColor: labelColor, gridColor: gridColor, selectedIndex: selectedIndex, ticks: ticks),
+      size: Size.infinite,
+    );
+  }
+}
+
+class _LineChartPainter extends CustomPainter {
+  final List<String> labels;
+  final List<_Series> series;
+  final double maxY;
+  final Color labelColor;
+  final Color gridColor;
+  final int? selectedIndex;
+  final List<double>? ticks;
+  _LineChartPainter({required this.labels, required this.series, required this.maxY, required this.labelColor, required this.gridColor, this.selectedIndex, this.ticks});
+
+  final double _leftPad = 44;
+  final double _bottomPad = 28;
+  final double _rightPad = 24; // add right margin for labels/tooltip
+  // if ticks is provided, use it; otherwise fallback to these
+  final List<double> _fixedTicks = const [1, 3, 5, 8, 10, 15];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final width = size.width;
+    final height = size.height;
+    final chartW = width - _leftPad - _rightPad;
+    final chartH = height - _bottomPad - 8;
+    final origin = Offset(_leftPad, height - _bottomPad);
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+
+    // Axes
+    canvas.drawLine(origin, Offset(origin.dx + chartW, origin.dy), gridPaint);
+    canvas.drawLine(origin, Offset(origin.dx, origin.dy - chartH), gridPaint);
+
+    // Horizontal grid + labels
+    final textPainter = TextPainter(textDirection: ui.TextDirection.ltr, maxLines: 1);
+    // Baseline at 0h
+    canvas.drawLine(Offset(origin.dx, origin.dy), Offset(origin.dx + chartW, origin.dy), gridPaint..strokeWidth = 1);
+    final tickValues = ticks ?? _fixedTicks;
+    for (final v in tickValues) {
+      final y = origin.dy - (v / maxY) * chartH;
+      canvas.drawLine(Offset(origin.dx, y), Offset(origin.dx + chartW, y), gridPaint);
+      textPainter.text = TextSpan(text: v.toStringAsFixed(0), style: TextStyle(fontSize: 10, color: labelColor));
+      textPainter.layout();
+      textPainter.paint(canvas, Offset(origin.dx - textPainter.width - 6, y - textPainter.height / 2));
+    }
+
+    // X labels
+    final stepX = chartW / (labels.length - 1);
+    for (int i = 0; i < labels.length; i++) {
+      final x = origin.dx + stepX * i;
+      final tp = TextPainter(textDirection: ui.TextDirection.ltr, maxLines: 1);
+      tp.text = TextSpan(text: labels[i], style: TextStyle(fontSize: 10, color: labelColor));
+      tp.layout(maxWidth: stepX + 6);
+      tp.paint(canvas, Offset(x - tp.width / 2, origin.dy + 4));
+    }
+
+    // Axis titles
+    // Y-axis: "Hours" rotated vertically
+    final axisTP = TextPainter(textDirection: ui.TextDirection.ltr, maxLines: 1);
+    axisTP.text = TextSpan(text: 'Hours', style: TextStyle(fontSize: 11, color: labelColor, fontWeight: FontWeight.w600));
+    axisTP.layout();
+    canvas.save();
+    canvas.translate(12, origin.dy - chartH / 2);
+    canvas.rotate(-math.pi / 2);
+    axisTP.paint(canvas, Offset(-axisTP.width / 2, -axisTP.height / 2));
+    canvas.restore();
+    // X-axis: "Date" centered under axis
+    final xAxisTP = TextPainter(textDirection: ui.TextDirection.ltr, maxLines: 1);
+    xAxisTP.text = TextSpan(text: 'Date', style: TextStyle(fontSize: 11, color: labelColor, fontWeight: FontWeight.w600));
+    xAxisTP.layout();
+    xAxisTP.paint(canvas, Offset(origin.dx + chartW / 2 - xAxisTP.width / 2, origin.dy + 20));
+
+    double yFor(double v) => origin.dy - (v / maxY) * chartH;
+
+    // Draw series lines
+    for (final s in series) {
+      final path = Path();
+      for (int i = 0; i < s.values.length; i++) {
+        final x = origin.dx + stepX * i;
+        final y = yFor(s.values[i].clamp(0.0, double.infinity));
+        if (i == 0) {
+          path.moveTo(x, y);
+        } else {
+          if (s.step) {
+            // stair/step: horizontal from prev x to current x at prev y, then vertical to current y
+            final prevY = yFor(s.values[i - 1].clamp(0.0, double.infinity));
+            path.lineTo(x, prevY);
+            path.lineTo(x, y);
+          } else {
+            path.lineTo(x, y);
+          }
+        }
+      }
+      final paint = Paint()
+        ..color = s.color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = s.name == 'Planned' ? 2.6 : 2.0;
+      canvas.drawPath(path, paint);
+      // Draw points
+      final dotPaint = Paint()..color = s.color;
+      for (int i = 0; i < s.values.length; i++) {
+        final x = origin.dx + stepX * i;
+        final y = yFor(s.values[i].clamp(0.0, double.infinity));
+        // draw a small white halo for contrast then colored dot
+        final halo = Paint()..color = Colors.white;
+        canvas.drawCircle(Offset(x, y), 3.2, halo);
+        canvas.drawCircle(Offset(x, y), 2.4, dotPaint);
+      }
+    }
+
+    // Tooltip for selected index
+    if (selectedIndex != null && selectedIndex! >= 0 && selectedIndex! < labels.length) {
+      final i = selectedIndex!;
+      final x = origin.dx + stepX * i;
+      // Find values by series name
+      double? plannedV;
+      double? actualV;
+      for (final s in series) {
+        if (s.name == 'Planned') plannedV = s.values[i];
+        if (s.name == 'Actual') actualV = s.values[i];
+      }
+      // Draw vertical guide
+      final guidePaint = Paint()
+        ..color = gridColor
+        ..strokeWidth = 1
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(x, origin.dy - chartH), Offset(x, origin.dy), guidePaint);
+
+      final tp = TextPainter(textDirection: ui.TextDirection.ltr, maxLines: 1);
+      void drawTag(double v, Color color, double dy, String label) {
+        final text = TextSpan(text: label, style: const TextStyle(fontSize: 10, color: Colors.white));
+        tp.text = text;
+        tp.layout();
+        final pad = 4.0;
+        final boxW = tp.width + 2 * pad;
+        // Default position to the right
+        double boxLeft = x + 6;
+        // If it would clip off the chart area, flip to the left
+        final chartRight = _leftPad + chartW;
+        if (boxLeft + boxW > chartRight) {
+          boxLeft = x - 6 - boxW;
+          if (boxLeft < 4) boxLeft = 4; // clamp to canvas
+        }
+        final rect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(boxLeft, dy - tp.height - 2 * pad, boxW, tp.height + 2 * pad),
+          const Radius.circular(6),
+        );
+        final bg = Paint()..color = Colors.black.withOpacity(0.7);
+        canvas.drawRRect(rect, bg);
+        tp.paint(canvas, Offset(boxLeft + pad, dy - tp.height - pad));
+        // small color indicator
+        final dot = Paint()..color = color;
+        final dotX = (boxLeft < x) ? (boxLeft + boxW + 4) : (boxLeft - 4);
+        canvas.drawCircle(Offset(dotX, dy - tp.height / 2 - 1), 3, dot);
+      }
+
+      if (plannedV != null) {
+        final y = yFor(plannedV!.clamp(0.0, double.infinity));
+        drawTag(plannedV!, const Color(0xFFFFA000), y - 6, 'Planned ${plannedV!.toStringAsFixed(1)} h');
+      }
+      if (actualV != null) {
+        final y = yFor(actualV!.clamp(0.0, double.infinity));
+        drawTag(actualV!, const Color(0xFF1976D2), y + 24, 'Actual ${actualV!.toStringAsFixed(1)} h');
+      }
+    } else if (labels.isNotEmpty) {
+      // Persistent labels for the latest day (right-most) without tapping
+      final i = labels.length - 1;
+      final x = origin.dx + stepX * i;
+      double? plannedV;
+      double? actualV;
+      for (final s in series) {
+        if (s.name == 'Planned') plannedV = s.values[i];
+        if (s.name == 'Actual') actualV = s.values[i];
+      }
+      final tp = TextPainter(textDirection: ui.TextDirection.ltr, maxLines: 1);
+      void drawMiniTag(double v, Color color, double dy, String label) {
+        final text = TextSpan(text: label, style: const TextStyle(fontSize: 9, color: Colors.white));
+        tp.text = text;
+        tp.layout();
+        const pad = 3.0;
+        final boxW = tp.width + 2 * pad;
+        double boxLeft = x + 6;
+        final chartRight = _leftPad + chartW;
+        if (boxLeft + boxW > chartRight) boxLeft = x - 6 - boxW;
+        final rect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(boxLeft, dy - tp.height - 2 * pad, boxW, tp.height + 2 * pad),
+          const Radius.circular(6),
+        );
+        final bg = Paint()..color = Colors.black.withOpacity(0.65);
+        canvas.drawRRect(rect, bg);
+        tp.paint(canvas, Offset(boxLeft + pad, dy - tp.height - pad));
+        final dot = Paint()..color = color;
+        canvas.drawCircle(Offset(x, dy), 2.2, dot);
+      }
+      if (plannedV != null) {
+        final y = yFor(plannedV!.clamp(0.0, double.infinity));
+        drawMiniTag(plannedV!, const Color(0xFFFFA000), y - 8, 'P ${plannedV!.toStringAsFixed(1)}h');
+      }
+      if (actualV != null) {
+        final y = yFor(actualV!.clamp(0.0, double.infinity));
+        drawMiniTag(actualV!, const Color(0xFF1976D2), y + 18, 'A ${actualV!.toStringAsFixed(1)}h');
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LineChartPainter oldDelegate) {
+    return oldDelegate.labels != labels || oldDelegate.series != series || oldDelegate.maxY != maxY;
   }
 }

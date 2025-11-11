@@ -151,62 +151,71 @@ class _LogProgressDialogState extends State<LogProgressDialog> {
         ),
         FilledButton(
           onPressed: () async {
-            if (_taskId == null) return;
-            if (_hours > 0) {
-              await AppDb.instance.insert(
-                'progress_logs',
-                ProgressLog(
-                  taskId: _taskId!,
-                  date: DateTime.now(),
-                  hours: _hours,
-                  remark: _remarkController.text.trim().isEmpty ? null : _remarkController.text.trim(),
-                ).toMap(),
+            try {
+              if (_taskId == null) return;
+              if (_hours > 0) {
+                await AppDb.instance.insert(
+                  'progress_logs',
+                  ProgressLog(
+                    taskId: _taskId!,
+                    date: DateTime.now(),
+                    hours: _hours,
+                    remark: _remarkController.text.trim().isEmpty ? null : _remarkController.text.trim(),
+                  ).toMap(),
+                );
+                // Update aggregated working hours for today
+                await AppDb.instance.recalcWorkingHoursFor(DateTime.now());
+                // Check policy after logging hours
+                final policy = await AppDb.instance.getPolicy();
+                final now = DateTime.now();
+                final start = DateTime(now.year, now.month, now.day);
+                final end = start.add(const Duration(days: 1));
+                final todayHours = await AppDb.instance.hoursBetween(start, end);
+                final dailyGoal = (policy['daily_hours'] as num?)?.toDouble() ?? 0.0;
+                if (dailyGoal > 0 && todayHours >= dailyGoal && mounted) {
+                  final acc = await AppDb.instance.getAccount();
+                  final name = (acc != null ? acc['name'] as String : '');
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Congratulations ${name.isEmpty ? '' : '$name! '}You met today\'s operation hours.')),
+                  );
+                }
+                // Weekly check
+                final weekday = start.weekday; // 1=Mon
+                final weekStart = start.subtract(Duration(days: weekday - 1));
+                final weekEnd = weekStart.add(const Duration(days: 7));
+                final weekHours = await AppDb.instance.hoursBetween(weekStart, weekEnd);
+                final weeklyGoal = (policy['weekly_hours'] as num?)?.toDouble() ?? 0.0;
+                if (weeklyGoal > 0 && weekHours >= weeklyGoal && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Great job! Weekly goal achieved.')),
+                  );
+                }
+              }
+              if (_markDone) {
+                await AppDb.instance.update('tasks', {
+                  'is_done': 1,
+                  'completed_at': DateTime.now().toIso8601String(),
+                }, _taskId!);
+                // Monthly tasks completion check
+                final policy = await AppDb.instance.getPolicy();
+                final now = DateTime.now();
+                final firstOfMonth = DateTime(now.year, now.month, 1);
+                final firstOfNext = DateTime(now.year, now.month + 1, 1);
+                final completed = await AppDb.instance.tasksCompletedBetween(firstOfMonth, firstOfNext);
+                final monthlyTarget = (policy['monthly_tasks'] as num?)?.toInt() ?? 0;
+                if (monthlyTarget > 0 && completed >= monthlyTarget && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Fantastic! Monthly task completion target achieved.')),
+                  );
+                }
+              }
+              if (context.mounted) Navigator.of(context).pop(true);
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Failed to save: $e')),
               );
-              // Check policy after logging hours
-              final policy = await AppDb.instance.getPolicy();
-              final now = DateTime.now();
-              final start = DateTime(now.year, now.month, now.day);
-              final end = start.add(const Duration(days: 1));
-              final todayHours = await AppDb.instance.hoursBetween(start, end);
-              final dailyGoal = (policy['daily_hours'] as num?)?.toDouble() ?? 0.0;
-              if (dailyGoal > 0 && todayHours >= dailyGoal && mounted) {
-                final acc = await AppDb.instance.getAccount();
-                final name = (acc != null ? acc['name'] as String : '');
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Congratulations ${name.isEmpty ? '' : '$name! '}You met today\'s operation hours.')),
-                );
-              }
-              // Weekly check
-              final weekday = start.weekday; // 1=Mon
-              final weekStart = start.subtract(Duration(days: weekday - 1));
-              final weekEnd = weekStart.add(const Duration(days: 7));
-              final weekHours = await AppDb.instance.hoursBetween(weekStart, weekEnd);
-              final weeklyGoal = (policy['weekly_hours'] as num?)?.toDouble() ?? 0.0;
-              if (weeklyGoal > 0 && weekHours >= weeklyGoal && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Great job! Weekly goal achieved.')),
-                );
-              }
             }
-            if (_markDone) {
-              await AppDb.instance.update('tasks', {
-                'is_done': 1,
-                'completed_at': DateTime.now().toIso8601String(),
-              }, _taskId!);
-              // Monthly tasks completion check
-              final policy = await AppDb.instance.getPolicy();
-              final now = DateTime.now();
-              final firstOfMonth = DateTime(now.year, now.month, 1);
-              final firstOfNext = DateTime(now.year, now.month + 1, 1);
-              final completed = await AppDb.instance.tasksCompletedBetween(firstOfMonth, firstOfNext);
-              final monthlyTarget = (policy['monthly_tasks'] as num?)?.toInt() ?? 0;
-              if (monthlyTarget > 0 && completed >= monthlyTarget && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Fantastic! Monthly task completion target achieved.')),
-                );
-              }
-            }
-            if (context.mounted) Navigator.of(context).pop(true);
           },
           child: const Text('Save'),
         ),

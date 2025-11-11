@@ -88,6 +88,14 @@ shown_at TEXT,
 dismissed_until TEXT
 );
 ''');
+    await db.execute('''
+CREATE TABLE working_hr(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+date TEXT NOT NULL,
+planned_hours REAL NOT NULL DEFAULT 0,
+actual_hours REAL NOT NULL DEFAULT 0
+);
+''');
   }
 
 
@@ -175,13 +183,84 @@ dismissed_until TEXT
     if (!hasIsDaily) {
       await db.execute('ALTER TABLE todos ADD COLUMN is_daily INTEGER NOT NULL DEFAULT 0');
     }
+    // Add todos.planned_minutes for per-todo planned duration
+    final hasPlannedMinutes = todosCols.any((c) => (c['name'] as String?) == 'planned_minutes');
+    if (!hasPlannedMinutes) {
+      await db.execute('ALTER TABLE todos ADD COLUMN planned_minutes INTEGER');
+    }
+    // Ensure working_hr table exists
+    final whInfo = await db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='working_hr'");
+    if (whInfo.isEmpty) {
+      await db.execute('''
+CREATE TABLE working_hr(
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+date TEXT NOT NULL,
+planned_hours REAL NOT NULL DEFAULT 0,
+actual_hours REAL NOT NULL DEFAULT 0
+);
+''');
+      await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_working_hr_date ON working_hr(date)");
+    }
+    // Consolidate duplicates by day if any (pre-index data)
+    final dupDays = await db.rawQuery('''
+SELECT substr(date,1,10) as d, COUNT(*) as c
+FROM working_hr
+GROUP BY substr(date,1,10)
+HAVING c > 1
+''');
+    for (final r in dupDays) {
+      final d = r['d'] as String;
+      final rows = await db.rawQuery('SELECT id, date, planned_hours, actual_hours FROM working_hr WHERE substr(date,1,10) = ? ORDER BY id ASC', [d]);
+      double ph = 0.0, ah = 0.0;
+      for (final rr in rows) {
+        ph += ((rr['planned_hours'] as num?)?.toDouble() ?? 0.0);
+        ah += ((rr['actual_hours'] as num?)?.toDouble() ?? 0.0);
+      }
+      final keep = rows.first['id'] as int;
+      final parts = d.split('-');
+      final year = int.parse(parts[0]);
+      final month = int.parse(parts[1]);
+      final day = int.parse(parts[2]);
+      final dayStart = DateTime(year, month, day).toIso8601String();
+      await db.update('working_hr', {'date': dayStart, 'planned_hours': ph, 'actual_hours': ah}, where: 'id = ?', whereArgs: [keep]);
+      // delete the rest
+      final idsToDelete = rows.skip(1).map((e) => e['id'] as int).toList();
+      for (final id in idsToDelete) {
+        await db.delete('working_hr', where: 'id = ?', whereArgs: [id]);
+      }
+    }
+    // Ensure unique index afterwards
+    await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_working_hr_date ON working_hr(date)");
   }
 
   // Policy helpers
   Future<Map<String, dynamic>> getPolicy() async {
     final rows = await (await db).query('policy', where: 'id = 1');
-    if (rows.isEmpty) return {'daily_hours': 0.0, 'weekly_hours': 0.0, 'monthly_tasks': 0};
-    return rows.first;
+    if (rows.isEmpty) {
+      // Defaults when no policy row has been created yet
+      return {
+        'daily_hours': 7.0,
+        'weekly_hours': 7.0 * 7.0, // 49h/week
+        'monthly_tasks': 0,
+      };
+    }
+    final row = rows.first;
+    double _asDouble(dynamic v) {
+      if (v == null) return 0.0;
+      if (v is double) return v;
+      if (v is int) return v.toDouble();
+      return double.tryParse(v.toString()) ?? 0.0;
+    }
+    final double daily = _asDouble(row['daily_hours']);
+    final double weekly = _asDouble(row['weekly_hours']);
+    final int monthlyTasks = (row['monthly_tasks'] as int?) ?? 0;
+    final double effectiveDaily = daily > 0 ? daily : 7.0;
+    final double effectiveWeekly = weekly > 0 ? weekly : (effectiveDaily * 7.0);
+    return {
+      'daily_hours': effectiveDaily,
+      'weekly_hours': effectiveWeekly,
+      'monthly_tasks': monthlyTasks,
+    };
   }
 
   Future<void> savePolicy({required double dailyHours, required double weeklyHours, required int monthlyTasks}) async {
@@ -256,6 +335,111 @@ dismissed_until TEXT
     return (h ?? 0).toDouble();
   }
 
+  // Working hours (planned vs actual) helpers
+  Future<void> upsertWorkingHours({required DateTime date, required double plannedHours, required double actualHours}) async {
+    final dayKey = DateTime(date.year, date.month, date.day).toIso8601String();
+    final database = await db;
+    final existing = await database.query('working_hr', where: 'date = ?', whereArgs: [dayKey], limit: 1);
+    final data = {
+      'date': dayKey,
+      'planned_hours': plannedHours,
+      'actual_hours': actualHours,
+    };
+    if (existing.isEmpty) {
+      await database.insert('working_hr', data);
+    } else {
+      await database.update('working_hr', data, where: 'id = ?', whereArgs: [existing.first['id']]);
+    }
+  }
+
+  Future<List<Map<String, Object?>>> workingHoursBetween(DateTime start, DateTime end) async {
+    final s = DateTime(start.year, start.month, start.day).toIso8601String();
+    final e = DateTime(end.year, end.month, end.day).toIso8601String();
+    return await (await db).rawQuery(
+      '''
+SELECT substr(date,1,10) as d, 
+       COALESCE(SUM(planned_hours),0) as planned_hours, 
+       COALESCE(SUM(actual_hours),0) as actual_hours
+FROM working_hr
+WHERE date >= ? AND date < ?
+GROUP BY substr(date,1,10)
+ORDER BY d ASC
+''', [s, e],
+    );
+  }
+
+  // Recompute and persist working_hr totals for a given calendar day based on todos and logs.
+  // planned = sum(planned_minutes) of all todos due that day
+  // actual  = sum(hours) from progress_logs on that day
+  //           + sum(planned_minutes of todos done that day that have NO progress logs for their task that day)
+  Future<void> recalcWorkingHoursFor(DateTime date) async {
+    try {
+      final dayStart = DateTime(date.year, date.month, date.day);
+      final dayEnd = dayStart.add(const Duration(days: 1));
+      final dbi = await db;
+      // Sum of planned minutes for all todos due that day
+      final todoRows = await dbi.rawQuery(
+        '''
+SELECT 
+  COALESCE(SUM(CASE WHEN planned_minutes IS NOT NULL THEN planned_minutes END), 0) as pm
+FROM todos
+WHERE due_at >= ? AND due_at < ?
+''', [dayStart.toIso8601String(), dayEnd.toIso8601String()],
+      );
+      // Total logged hours on that day
+      final logRows = await dbi.rawQuery(
+        'SELECT COALESCE(SUM(hours),0) as h FROM progress_logs WHERE date >= ? AND date < ?',
+        [dayStart.toIso8601String(), dayEnd.toIso8601String()],
+      );
+      final pm = (todoRows.first['pm'] as num?)?.toDouble() ?? 0.0;
+      final loggedHours = (logRows.first['h'] as num?)?.toDouble() ?? 0.0;
+
+      // Identify tasks that already have logs on that day
+      final logTaskRows = await dbi.rawQuery(
+        'SELECT DISTINCT task_id FROM progress_logs WHERE date >= ? AND date < ?',
+        [dayStart.toIso8601String(), dayEnd.toIso8601String()],
+      );
+      final Set<int> tasksWithLogs = {
+        for (final r in logTaskRows)
+          if (r['task_id'] != null) (r['task_id'] as num).toInt(),
+      };
+
+      // Sum planned minutes for done todos that have no logs for their task that day
+      final doneRows = await dbi.rawQuery(
+        '''
+SELECT task_id, planned_minutes
+  FROM todos
+ WHERE due_at >= ? AND due_at < ?
+   AND done = 1
+   AND planned_minutes IS NOT NULL
+''', [dayStart.toIso8601String(), dayEnd.toIso8601String()],
+      );
+      int extraDoneMinutes = 0;
+      for (final r in doneRows) {
+        final int? taskId = (r['task_id'] as num?)?.toInt();
+        final int pmn = (r['planned_minutes'] as num?)?.toInt() ?? 0;
+        // Only include planned minutes if there are no logs for this task that day
+        if (taskId == null || !tasksWithLogs.contains(taskId)) {
+          extraDoneMinutes += pmn;
+        }
+      }
+
+      final actualHours = loggedHours + (extraDoneMinutes / 60.0);
+      await upsertWorkingHours(
+        date: dayStart,
+        plannedHours: pm / 60.0,
+        actualHours: actualHours,
+      );
+    } catch (e) {
+      // Fail-safe: if anything goes wrong, don’t block the UI or logging
+      debugPrint('recalcWorkingHoursFor error: $e');
+      try {
+        final dayStart = DateTime(date.year, date.month, date.day);
+        await upsertWorkingHours(date: dayStart, plannedHours: 0, actualHours: 0);
+      } catch (_) {/* ignore */}
+    }
+  }
+
   Future<List<Map<String, Object?>>> hoursByGoalBetween(DateTime start, DateTime end) async {
     return await (await db).rawQuery(
       '''
@@ -278,6 +462,22 @@ FROM progress_logs pl
 WHERE pl.date >= ? AND pl.date < ?
 GROUP BY substr(pl.date,1,10)
 ORDER BY d ASC
+''', [start.toIso8601String(), end.toIso8601String()],
+    );
+  }
+
+  // Derived working hours series from todos:
+  // planned = sum(planned_minutes) per day; actual = sum(planned_minutes where done=1) per day
+  Future<List<Map<String, Object?>>> todosPlannedActualByDay(DateTime start, DateTime end) async {
+    return await (await db).rawQuery(
+      '''
+SELECT substr(t.due_at,1,10) as d,
+       COALESCE(SUM(CASE WHEN t.planned_minutes IS NOT NULL THEN t.planned_minutes END), 0) / 60.0 as planned_hours,
+       COALESCE(SUM(CASE WHEN t.done = 1 AND t.planned_minutes IS NOT NULL THEN t.planned_minutes END), 0) / 60.0 as actual_hours
+  FROM todos t
+ WHERE t.due_at >= ? AND t.due_at < ?
+ GROUP BY substr(t.due_at,1,10)
+ ORDER BY d ASC
 ''', [start.toIso8601String(), end.toIso8601String()],
     );
   }

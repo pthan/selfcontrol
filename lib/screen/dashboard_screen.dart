@@ -58,7 +58,7 @@ class DashboardScreen extends ConsumerWidget {
           const SummaryTab(),
           goals.when(
             data: (items) => ListView(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + MediaQuery.of(context).padding.bottom + 96),
               children: [
                 ...items.map((g) => GoalSummaryCard(goal: g)).toList(),
               ],
@@ -68,7 +68,7 @@ class DashboardScreen extends ConsumerWidget {
           ),
           // To-Dos tab
           ListView(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + MediaQuery.of(context).padding.bottom + 96),
             children: const [
               _WeeklySuccessBanner(),
               SizedBox(height: 8),

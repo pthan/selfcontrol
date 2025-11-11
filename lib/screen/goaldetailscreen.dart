@@ -8,6 +8,8 @@ import '../model/task.dart';
 import 'tasktile.dart';
 import '_NewTaskDialog.dart';
 import '_LogProgressDialog.dart';
+import '../provider/taskprovider.dart';
+import '_EditGoalDialog.dart';
 class GoalDetailScreen extends ConsumerStatefulWidget {
   final int goalId;
   const GoalDetailScreen({super.key, required this.goalId});
@@ -34,7 +36,34 @@ class _GoalDetailScreenState extends ConsumerState<GoalDetailScreen> {
         final goal = data[0] as Goal;
         final tasks = data[1] as List<Task>;
         return Scaffold(
-          appBar: AppBar(title: Text(goal.title)),
+          appBar: AppBar(
+            title: Text(goal.title),
+            actions: [
+              IconButton(
+                tooltip: 'Edit Goal',
+                icon: const Icon(Icons.edit),
+                onPressed: () async {
+                  final changed = await showDialog<bool>(
+                    context: context,
+                    builder: (_) => EditGoalDialog(goal: goal),
+                  );
+                  if (changed == true) {
+                    _refresh();
+                    if (mounted) {
+                      // Update goals list elsewhere
+                      // ignore: use_build_context_synchronously
+                      // invalidate via ref from ConsumerState
+                      // ref is available in ConsumerState
+                      // ignore: invalid_use_of_visible_for_testing_member
+                      // ignore: invalid_use_of_protected_member
+                    }
+                    // Invalidate provider so list screens update
+                    ref.invalidate(goalsProvider);
+                  }
+                },
+              ),
+            ],
+          ),
           body: ListView(
             key: ValueKey(_reloadTick),
             padding: const EdgeInsets.all(12),

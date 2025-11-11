@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:selfcontrol/screen/ImportExportScreen.dart';
 import 'package:selfcontrol/screen/TodoScreen.dart';
+import 'package:selfcontrol/screen/TodosListScreen.dart';
 import 'package:selfcontrol/screen/dashboard_screen.dart';
+import 'package:selfcontrol/screen/TodayWorkingScreen.dart';
 import 'package:selfcontrol/screen/GateScreen.dart';
 import 'package:selfcontrol/screen/goaldetailscreen.dart';
 import 'package:selfcontrol/screen/goalscreen.dart';
@@ -16,9 +18,20 @@ import 'package:selfcontrol/service/notificationservice.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   tz.initializeTimeZones();
-  final locationName = tz.local.name; // uses device timezone
-  tz.setLocalLocation(tz.getLocation(locationName));
-  await NotificationService.instance.init();
+  try {
+    final name = tz.local.name; // may be non-IANA on some devices
+    try {
+      tz.setLocalLocation(tz.getLocation(name));
+    } catch (_) {
+      // Fallback to UTC if device name is not resolvable (e.g., GMT+05:30)
+      tz.setLocalLocation(tz.getLocation('UTC'));
+    }
+  } catch (_) {}
+  try {
+    await NotificationService.instance.init();
+  } catch (_) {
+    // Ignore notification init errors at startup to avoid blocking app launch
+  }
   runApp(const ProviderScope(child: App()));
 }
 
@@ -42,7 +55,9 @@ class App extends ConsumerWidget {
         GoRoute(path: '/goals', builder: (_, __) => const GoalsScreen()),
         GoRoute(path: '/goal/:id', builder: (ctx, st) => GoalDetailScreen(goalId: int.parse(st.pathParameters['id']!))),
         GoRoute(path: '/todos', builder: (_, __) =>  TodoScreen()),
+        GoRoute(path: '/todosList', builder: (_, __) =>  const TodosListScreen()),
         GoRoute(path: '/importExport', builder: (_, __) =>  ImportExportScreen()),
+        GoRoute(path: '/todayWorking', builder: (_, __) => const TodayWorkingScreen()),
       ],
     );
     return MaterialApp.router(
@@ -79,7 +94,7 @@ ThemeData _buildBrandTheme(Brightness brightness) {
       foregroundColor: cs.onSurface,
       elevation: 0,
     ),
-    cardTheme: CardTheme(
+    cardTheme: CardThemeData(
       elevation: 1,
       color: cs.surface,
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -129,7 +144,7 @@ ThemeData _buildBrandTheme(Brightness brightness) {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(color: cs.primary),
-    tabBarTheme: TabBarTheme(
+    tabBarTheme: TabBarThemeData(
       indicatorColor: cs.primary,
       labelColor: cs.primary,
       unselectedLabelColor: cs.onSurfaceVariant,

@@ -28,7 +28,7 @@ class GoalSummaryCard extends ConsumerWidget {
                 leading: CircleAvatar(child: Text(daysLeft.toString())),
                 title: Text(goal.title),
                 subtitle: Text(
-                  'Ends: ${DateFormat.yMMMd().format(goal.endDate)} • Total hours: ${hours.toStringAsFixed(1)}',
+                  'Ends: ${DateFormat.yMMMd().format(goal.endDate)} | Total hours: ${hours.toStringAsFixed(1)}',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/goal/${goal.id}'),
@@ -113,4 +113,3 @@ class _CountdownTextState extends State<_CountdownText> {
     );
   }
 }
-

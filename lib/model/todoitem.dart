@@ -6,7 +6,8 @@ class TodoItem {
   final bool done;
   final bool isDaily; // true when this is a daily activity unrelated to goals/tasks
   final int? notificationId; // used to cancel notifications
-  TodoItem({this.id, this.taskId, required this.title, required this.dueAt, this.done = false, this.isDaily = false, this.notificationId});
+  final int? plannedMinutes; // optional planned duration in minutes
+  TodoItem({this.id, this.taskId, required this.title, required this.dueAt, this.done = false, this.isDaily = false, this.notificationId, this.plannedMinutes});
 
 
   Map<String, dynamic> toMap() => {
@@ -17,6 +18,7 @@ class TodoItem {
     'done': done ? 1 : 0,
     'is_daily': isDaily ? 1 : 0,
     'notification_id': notificationId,
+    'planned_minutes': plannedMinutes,
   };
 
 
@@ -28,5 +30,6 @@ class TodoItem {
     done: (m['done'] as int) == 1,
     isDaily: ((m['is_daily'] as int?) ?? 0) == 1,
     notificationId: m['notification_id'] as int?,
+    plannedMinutes: m['planned_minutes'] as int?,
   );
 }

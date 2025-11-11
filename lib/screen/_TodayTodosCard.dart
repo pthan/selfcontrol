@@ -63,16 +63,31 @@ class TodayTodosCard extends ConsumerWidget {
                         },
                       );
                 Widget subtitleWidget = t.taskId == null
-                    ? Text(DateFormat.Hm().format(t.dueAt))
+                    ? (() {
+                        final start = DateFormat.Hm().format(t.dueAt);
+                        final end = (t.plannedMinutes != null && t.plannedMinutes! > 0)
+                            ? DateFormat.Hm().format(
+                                t.dueAt.add(Duration(minutes: t.plannedMinutes!)),
+                              )
+                            : null;
+                        final time = end == null ? start : '$start - $end';
+                        return Text(time);
+                      })()
                     : FutureBuilder<List<Map<String, dynamic>>>(
                         future: AppDb.instance
                             .query('tasks', where: 'id = ?', whereArgs: [t.taskId]),
                         builder: (_, s) {
-                          final time = DateFormat.Hm().format(t.dueAt);
+                          final start = DateFormat.Hm().format(t.dueAt);
+                          final end = (t.plannedMinutes != null && t.plannedMinutes! > 0)
+                              ? DateFormat.Hm().format(
+                                  t.dueAt.add(Duration(minutes: t.plannedMinutes!)),
+                                )
+                              : null;
+                          final time = end == null ? start : '$start - $end';
                           final taskTitle = (s.data != null && s.data!.isNotEmpty)
                               ? (s.data!.first['title'] as String)
                               : null;
-                          return Text(taskTitle == null ? time : '$time • Task: $taskTitle');
+                          return Text(taskTitle == null ? time : '$time | Task: $taskTitle');
                         },
                       );
 
@@ -99,11 +114,13 @@ class TodayTodosCard extends ConsumerWidget {
                   ),
                   subtitle: subtitleWidget,
                   onChanged: (v) async {
-                    // Optimistic immediate update: mark done/undone first, then log hours if needed.
-                    final setDone = (v ?? false);
-                    final updated = t.copyWith(done: setDone);
-                    await AppDb.instance.update('todos', updated.toMap(), t.id!);
-                    ref.invalidate(todosTodayProvider); // triggers instant strike-through
+                    try {
+                      // Optimistic immediate update: mark done/undone first, then log hours if needed.
+                      final setDone = (v ?? false);
+                      final updated = t.copyWith(done: setDone);
+                      await AppDb.instance.update('todos', updated.toMap(), t.id!);
+                      await AppDb.instance.recalcWorkingHoursFor(t.dueAt);
+                      ref.invalidate(todosTodayProvider); // triggers instant strike-through
 
                     // If marking done and linked to a task (not a daily), prompt for quick logging.
                     if (setDone && t.taskId != null && !(t.isDaily)) {
@@ -172,6 +189,7 @@ class TodayTodosCard extends ConsumerWidget {
                             remark: t.title.isEmpty ? null : t.title,
                           ).toMap(),
                         );
+                        await AppDb.instance.recalcWorkingHoursFor(DateTime.now());
                         // Check policy thresholds and congratulate
                         final policy = await AppDb.instance.getPolicy();
                         final now = DateTime.now();
@@ -203,6 +221,14 @@ class TodayTodosCard extends ConsumerWidget {
                         }
                       }
                     }
+                    }
+                    catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Update failed: $e')),
+                        );
+                      }
+                    }
                   },
                 );
               }),
@@ -228,6 +254,7 @@ extension on TodoItem {
     DateTime? dueAt,
     bool? done,
     int? notificationId,
+    int? plannedMinutes,
   }) =>
       TodoItem(
         id: id ?? this.id,
@@ -237,5 +264,6 @@ extension on TodoItem {
         done: done ?? this.done,
         isDaily: isDaily,
         notificationId: notificationId ?? this.notificationId,
+        plannedMinutes: plannedMinutes ?? this.plannedMinutes,
       );
 }

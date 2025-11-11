@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../helper/appdb.dart';
@@ -20,6 +21,8 @@ class TodoScreen extends ConsumerStatefulWidget {
 class _TodoScreenState extends ConsumerState<TodoScreen> {
   final _title = TextEditingController();
   DateTime _dueAt = DateTime.now().add(const Duration(hours: 1));
+  int? _plannedMinutes; // preset selection: 15,30,45,60
+  DateTime? _endAt; // optional; if set, plannedMinutes = endAt - dueAt
   List<Goal> _goals = [];
   List<Task> _tasks = [];
   int? _goalId;
@@ -37,6 +40,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
   void initState() {
     super.initState();
     _initGoals();
+    _initDefaultDueAt();
   }
 
   Future<void> _initGoals() async {
@@ -80,10 +84,49 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
     return rows.map(TodoItem.fromMap).toList();
   }
 
+  // Initialize default start time:
+  // - If there are no to-dos today: next 15-minute mark from now (e.g., 09:45 -> 10:00)
+  // - If there are to-dos today: 10 minutes after last end time (end = due + plannedMinutes when available)
+  Future<void> _initDefaultDueAt() async {
+    final now = DateTime.now();
+    DateTime? candidate;
+    try {
+      final todays = await ref.read(todosTodayProvider.future);
+      if (todays.isNotEmpty) {
+        final last = todays.last;
+        final end = last.plannedMinutes != null && last.plannedMinutes! > 0
+            ? last.dueAt.add(Duration(minutes: last.plannedMinutes!))
+            : last.dueAt;
+        candidate = end.add(const Duration(minutes: 10));
+      }
+    } catch (_) {
+      // ignore, fall back below
+    }
+    final base = candidate ?? now;
+    final rounded = _ceilToNextQuarterHour(base);
+    if (mounted) setState(() => _dueAt = rounded);
+  }
+
+  DateTime _ceilToNextQuarterHour(DateTime t) {
+    final withoutSeconds = DateTime(t.year, t.month, t.day, t.hour, t.minute);
+    final remainder = withoutSeconds.minute % 15;
+    final add = remainder == 0 ? 15 : 15 - remainder;
+    return withoutSeconds.add(Duration(minutes: add));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('To-Dos')),
+      appBar: AppBar(
+        title: const Text('To-Dos'),
+        actions: [
+          IconButton(
+            tooltip: 'Open Full List',
+            icon: const Icon(Icons.view_list),
+            onPressed: () => context.push('/todosList'),
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Padding(
@@ -122,7 +165,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                   children: [
                     Expanded(
                       child: Text(
-                        'Due: ${DateFormat.yMMMd().add_Hm().format(_dueAt)}',
+                        'Start: ${DateFormat.yMMMd().add_Hm().format(_dueAt)}',
                       ),
                     ),
                     TextButton(
@@ -133,8 +176,63 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         );
                         if (dt != null) setState(() => _dueAt = dt);
                       },
-                      child: const Text('Pick'),
+                      child: const Text('Pick Start'),
                     ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                // Planned duration presets
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final m in const [15, 30, 45, 60])
+                        ChoiceChip(
+                          label: Text(m == 60 ? '1 hr' : '$m min'),
+                          selected: _plannedMinutes == m,
+                          onSelected: (sel) {
+                            setState(() {
+                              if (sel) {
+                                _plannedMinutes = m;
+                                _endAt = _dueAt.add(Duration(minutes: m));
+                              } else {
+                                _plannedMinutes = null;
+                                _endAt = null;
+                              }
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: Text('Or End: ${_endAt == null ? '—' : DateFormat.Hm().format(_endAt!)}')),
+                    TextButton(
+                      onPressed: () async {
+                        final initial = TimeOfDay.fromDateTime(_endAt ?? _dueAt.add(const Duration(hours: 1)));
+                        final tod = await showTimePicker(context: context, initialTime: initial);
+                        if (tod != null) {
+                          final candidate = DateTime(_dueAt.year, _dueAt.month, _dueAt.day, tod.hour, tod.minute);
+                          // If selected time is before due, assume next day
+                          final fixed = candidate.isBefore(_dueAt) ? candidate.add(const Duration(days: 1)) : candidate;
+                          setState(() {
+                            _endAt = fixed;
+                            _plannedMinutes = null; // manual end overrides preset selection
+                          });
+                        }
+                      },
+                      child: const Text('Pick End (time)'),
+                    ),
+                    if (_endAt != null)
+                      IconButton(
+                        tooltip: 'Clear End',
+                        onPressed: () => setState(() => _endAt = null),
+                        icon: const Icon(Icons.clear),
+                      )
                   ],
                 ),
                 // Ask whether alarm is required
@@ -147,28 +245,25 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                 ),
                 const SizedBox(height: 8),
                 if (!_isDaily)
-                  Row(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: DropdownButtonFormField<int>(
-                          value: _goalId,
-                          decoration: const InputDecoration(labelText: 'Goal'),
-                          items: _goals
-                              .map((g) => DropdownMenuItem<int>(value: g.id, child: Text(g.title)))
-                              .toList(),
-                          onChanged: (v) => _onGoalChanged(v),
-                        ),
+                      DropdownButtonFormField<int>(
+                        value: _goalId,
+                        decoration: const InputDecoration(labelText: 'Goal'),
+                        items: _goals
+                            .map((g) => DropdownMenuItem<int>(value: g.id, child: Text(g.title)))
+                            .toList(),
+                        onChanged: (v) => _onGoalChanged(v),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<int>(
-                          value: _taskId,
-                          decoration: const InputDecoration(labelText: 'Task'),
-                          items: _tasks
-                              .map((t) => DropdownMenuItem<int>(value: t.id, child: Text(t.title)))
-                              .toList(),
-                          onChanged: (v) => setState(() => _taskId = v),
-                        ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<int>(
+                        value: _taskId,
+                        decoration: const InputDecoration(labelText: 'Task'),
+                        items: _tasks
+                            .map((t) => DropdownMenuItem<int>(value: t.id, child: Text(t.title)))
+                            .toList(),
+                        onChanged: (v) => setState(() => _taskId = v),
                       ),
                     ],
                   ),
@@ -246,7 +341,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         ? customNote
                         : (taskTitle ?? 'To-Do Alarm');
                     // Use an actual bullet character
-                    final bodyText = bodyParts.isEmpty ? 'To-Do Reminder' : bodyParts.join(' • ');
+                    final bodyText = bodyParts.isEmpty ? 'To-Do Reminder' : bodyParts.join(' | ');
                     int? id;
                     if (_alarmRequired) {
                       try {
@@ -265,6 +360,14 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                       }
                     }
                     final scheduled = id != null;
+                    // Compute planned minutes either from end time or manual duration
+                    int? plannedMinutes;
+                    if (_endAt != null) {
+                      final diff = _endAt!.difference(_dueAt).inMinutes;
+                      plannedMinutes = diff > 0 ? diff : 0;
+                    } else {
+                      plannedMinutes = (_plannedMinutes != null && _plannedMinutes! > 0) ? _plannedMinutes : null;
+                    }
                     await AppDb.instance.insert(
                       'todos',
                       TodoItem(
@@ -273,21 +376,48 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                         dueAt: _dueAt,
                         isDaily: _isDaily,
                         notificationId: id,
+                        plannedMinutes: plannedMinutes,
                       ).toMap(),
                     );
-                    setState(() {
-                      _title.clear();
-                      _dueAt = DateTime.now().add(const Duration(hours: 1));
-                      _isDaily = false;
-                      _alarmRequired = false;
-                      // keep selected goal/task
-                    });
+                    // Update aggregated working hours for this day
+                    await AppDb.instance.recalcWorkingHoursFor(_dueAt);
+                    // Trigger immediate refresh of today's list for UI and next default
+                    ref.invalidate(todosTodayProvider);
+                    // After insertion, reset fields and set next start to last end + 10 min
+                    try {
+                      final todays = await ref.read(todosTodayProvider.future);
+                      DateTime nextStart = DateTime.now().add(const Duration(hours: 1));
+                      if (todays.isNotEmpty) {
+                        final last = todays.last;
+                        final end = last.plannedMinutes != null && last.plannedMinutes! > 0
+                            ? last.dueAt.add(Duration(minutes: last.plannedMinutes!))
+                            : last.dueAt;
+                        nextStart = end.add(const Duration(minutes: 10));
+                      }
+                      setState(() {
+                        _title.clear();
+                        _dueAt = nextStart;
+                        _plannedMinutes = null;
+                        _endAt = null;
+                        _isDaily = false;
+                        _alarmRequired = false;
+                      });
+                    } catch (_) {
+                      setState(() {
+                        _title.clear();
+                        _dueAt = DateTime.now().add(const Duration(hours: 1));
+                        _plannedMinutes = null;
+                        _endAt = null;
+                        _isDaily = false;
+                        _alarmRequired = false;
+                      });
+                    }
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(scheduled ? 'To-do added and alarm scheduled' : 'To-do added')),
                       );
                     }
-                    ref.invalidate(todosTodayProvider);
+                    // provider already invalidated above
                   },
                   icon: const Icon(Icons.add_alert),
                   label: const Text('Add Daily Task'),
@@ -295,99 +425,36 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
               ],
             ),
           ),
-          const Divider(height: 0),
-          Expanded(
-            child: FutureBuilder<List<TodoItem>>(
-              future: _loadTodos(),
-              builder: (_, s) {
-                if (s.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final items = s.data ?? [];
-                return ListView.separated(
-                  itemCount: items.length,
-                  separatorBuilder: (_, __) => const Divider(height: 0),
-                  itemBuilder: (_, i) {
-                    final t = items[i];
-                    return ListTile(
-                      leading: Icon(
-                        t.done
-                            ? Icons.check_circle
-                            : Icons.radio_button_unchecked,
+          // Show last task for today under the form (if exists)
+          Consumer(
+            builder: (context, ref, _) {
+              final todosAsync = ref.watch(todosTodayProvider);
+              return todosAsync.when(
+                data: (list) {
+                  if (list.isEmpty) return const SizedBox.shrink();
+                  final last = list.last;
+                  final start = last.dueAt;
+                  final end = (last.plannedMinutes != null && last.plannedMinutes! > 0)
+                      ? last.dueAt.add(Duration(minutes: last.plannedMinutes!))
+                      : null;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12.0),
+                    child: Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.history),
+                        title: Text(last.title.isNotEmpty ? last.title : 'Last Task Today'),
+                        subtitle: Text(
+                          'Start: ${DateFormat.yMMMd().add_Hm().format(start)}\n'
+                          + (end != null ? 'End:   ${DateFormat.yMMMd().add_Hm().format(end)}' : 'End:   —'),
+                        ),
                       ),
-                      title: t.taskId == null
-                          ? Text(t.title)
-                          : FutureBuilder<List<Map<String, dynamic>>>(
-                              future: AppDb.instance
-                                  .query('tasks', where: 'id = ?', whereArgs: [t.taskId]),
-                              builder: (_, s) {
-                                final taskTitle = (s.data != null && s.data!.isNotEmpty)
-                                    ? (s.data!.first['title'] as String)
-                                    : '';
-                                final display = t.title.isNotEmpty
-                                    ? '$taskTitle — ${t.title}'
-                                    : taskTitle;
-                                return Text(display.isEmpty ? t.title : display);
-                              },
-                            ),
-                      subtitle: t.taskId == null
-                          ? Text(DateFormat.yMMMd().add_Hm().format(t.dueAt))
-                          : FutureBuilder<List<Map<String, dynamic>>>(
-                              future: AppDb.instance
-                                  .query('tasks', where: 'id = ?', whereArgs: [t.taskId]),
-                              builder: (_, s) {
-                                final time = DateFormat.yMMMd().add_Hm().format(t.dueAt);
-                                final taskTitle = (s.data != null && s.data!.isNotEmpty)
-                                    ? (s.data!.first['title'] as String)
-                                    : null;
-                                return Text(taskTitle == null ? time : '$time • Task: $taskTitle');
-                              },
-                            ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Edit',
-                            icon: const Icon(Icons.edit),
-                            onPressed: () => _openEditDialog(t),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete),
-                            onPressed: () async {
-                              if (t.notificationId != null) {
-                                await NotificationService.instance
-                                    .cancel(t.notificationId!);
-                              }
-                              await AppDb.instance.delete('todos', t.id!);
-                              setState(() {});
-                              ref.invalidate(todosTodayProvider);
-                            },
-                          ),
-                        ],
-                      ),
-                      onTap: () async {
-                        final updated = TodoItem(
-                          id: t.id,
-                          taskId: t.taskId,
-                          title: t.title,
-                          dueAt: t.dueAt,
-                          done: !t.done,
-                          isDaily: t.isDaily,
-                          notificationId: t.notificationId,
-                        );
-                        await AppDb.instance.update(
-                          'todos',
-                          updated.toMap(),
-                          t.id!,
-                        );
-                        setState(() {});
-                        ref.invalidate(todosTodayProvider);
-                      },
-                    );
-                  },
-                );
-              },
-            ),
+                    ),
+                  );
+                },
+                loading: () => const SizedBox.shrink(),
+                error: (_, __) => const SizedBox.shrink(),
+              );
+            },
           ),
         ],
       ),
@@ -399,6 +466,11 @@ extension on _TodoScreenState {
   Future<void> _openEditDialog(TodoItem t) async {
     final titleCtrl = TextEditingController(text: t.title);
     DateTime dueAt = t.dueAt;
+    DateTime? endAt; // local end time editor
+    int? plannedMinutes = t.plannedMinutes;
+    if (plannedMinutes != null && plannedMinutes > 0) {
+      endAt = dueAt.add(Duration(minutes: plannedMinutes));
+    }
     await showDialog(
       context: context,
       builder: (_) => StatefulBuilder(
@@ -429,6 +501,61 @@ extension on _TodoScreenState {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final m in const [15, 30, 45, 60])
+                          StatefulBuilder(
+                            builder: (ctx2, setState2) => ChoiceChip(
+                              label: Text(m == 60 ? '1 hr' : '$m min'),
+                              selected: plannedMinutes == m,
+                              onSelected: (sel) {
+                                setStateDialog(() {
+                                  if (sel) {
+                                    plannedMinutes = m;
+                                    endAt = dueAt.add(Duration(minutes: m));
+                                  } else {
+                                    plannedMinutes = null;
+                                    endAt = null;
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: Text('Or End: ${endAt == null ? '—' : DateFormat.Hm().format(endAt!)}')),
+                      TextButton(
+                        onPressed: () async {
+                          final initial = TimeOfDay.fromDateTime(endAt ?? dueAt.add(const Duration(hours: 1)));
+                          final tod = await showTimePicker(context: context, initialTime: initial);
+                          if (tod != null) {
+                            final candidate = DateTime(dueAt.year, dueAt.month, dueAt.day, tod.hour, tod.minute);
+                            final fixed = candidate.isBefore(dueAt) ? candidate.add(const Duration(days: 1)) : candidate;
+                            setStateDialog(() {
+                              endAt = fixed;
+                              plannedMinutes = null;
+                            });
+                          }
+                        },
+                        child: const Text('Pick End (time)'),
+                      ),
+                      if (endAt != null)
+                        IconButton(
+                          tooltip: 'Clear End',
+                          onPressed: () => setStateDialog(() => endAt = null),
+                          icon: const Icon(Icons.clear),
+                        )
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -447,6 +574,14 @@ extension on _TodoScreenState {
                   body: bodyText,
                   when: dueAt,
                 );
+                // Compute planned minutes
+                int? pm;
+                if (endAt != null) {
+                  final diff = endAt!.difference(dueAt).inMinutes;
+                  pm = diff > 0 ? diff : 0;
+                } else {
+                  pm = (plannedMinutes != null && plannedMinutes! > 0) ? plannedMinutes : null;
+                }
                 final updated = TodoItem(
                   id: t.id,
                   taskId: t.taskId,
@@ -454,8 +589,12 @@ extension on _TodoScreenState {
                   dueAt: dueAt,
                   done: t.done,
                   notificationId: newId,
+                  plannedMinutes: pm,
                 );
                 await AppDb.instance.update('todos', updated.toMap(), t.id!);
+                // Recalculate for old and new dates in case date changed
+                await AppDb.instance.recalcWorkingHoursFor(t.dueAt);
+                await AppDb.instance.recalcWorkingHoursFor(dueAt);
                 if (mounted) {
                   Navigator.pop(ctx);
                   setState(() {});

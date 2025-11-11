@@ -46,16 +46,14 @@ class _RegisterAccount extends StatefulWidget {
 
 class _RegisterAccountState extends State<_RegisterAccount> {
   final _name = TextEditingController();
-  final _pin = TextEditingController();
-  final _confirm = TextEditingController();
+  String _pinValue = '';
+  String _confirmValue = '';
   final _formKey = GlobalKey<FormState>();
   bool _saving = false;
 
   @override
   void dispose() {
     _name.dispose();
-    _pin.dispose();
-    _confirm.dispose();
     super.dispose();
   }
 
@@ -103,26 +101,19 @@ class _RegisterAccountState extends State<_RegisterAccount> {
                             : null,
                       ),
                       const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _pin,
-                        decoration: const InputDecoration(labelText: 'PIN'),
-                        keyboardType: TextInputType.number,
-                        obscureText: true,
-                        validator: (v) =>
-                            (v == null || v.length < 4)
-                                ? 'Enter at least 4 digits'
-                                : null,
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text('PIN', style: Theme.of(context).textTheme.labelLarge),
                       ),
+                      const SizedBox(height: 8),
+                      _PinBoxes(length: 6, onChanged: (v) => _pinValue = v),
                       const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _confirm,
-                        decoration:
-                            const InputDecoration(labelText: 'Confirm PIN'),
-                        keyboardType: TextInputType.number,
-                        obscureText: true,
-                        validator: (v) =>
-                            v != _pin.text ? 'PINs do not match' : null,
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text('Confirm PIN', style: Theme.of(context).textTheme.labelLarge),
                       ),
+                      const SizedBox(height: 8),
+                      _PinBoxes(length: 6, onChanged: (v) => _confirmValue = v),
                       const SizedBox(height: 16),
                       SizedBox(
                         width: double.infinity,
@@ -130,11 +121,32 @@ class _RegisterAccountState extends State<_RegisterAccount> {
                           onPressed: _saving
                               ? null
                               : () async {
-                                  if (!_formKey.currentState!.validate()) return;
+                                  final name = _name.text.trim();
+                                  if (name.isEmpty) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('Enter a name')),
+                                    );
+                                    return;
+                                  }
                                   setState(() => _saving = true);
+                                  final pin = _pinValue;
+                                  final confirm = _confirmValue;
+                                  if (pin.length != 6) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('PIN must be 6 digits')),
+                                    );
+                                    setState(() => _saving = false);
+                                    return;
+                                  }
+                                  if (pin != confirm) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('PINs do not match')),
+                                    );
+                                    setState(() => _saving = false);
+                                    return;
+                                  }
                                   await AppDb.instance.saveAccount(
-                                      name: _name.text.trim(),
-                                      pin: _pin.text);
+                                      name: name, pin: pin);
                                   if (mounted) context.go('/home');
                                 },
                           child: _saving
@@ -165,13 +177,12 @@ class _PinUnlock extends StatefulWidget {
 }
 
 class _PinUnlockState extends State<_PinUnlock> {
-  final _pin = TextEditingController();
+  String _pinValue = '';
   String? _error;
   bool _checking = false;
 
   @override
   void dispose() {
-    _pin.dispose();
     super.dispose();
   }
 
@@ -208,14 +219,26 @@ class _PinUnlockState extends State<_PinUnlock> {
                         ],
                       ),
                     ),
-                    TextField(
-                      controller: _pin,
-                      decoration: InputDecoration(
-                          labelText: 'PIN', errorText: _error),
-                      keyboardType: TextInputType.number,
-                      obscureText: true,
-                      onSubmitted: (_) => _submit(),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('PIN', style: Theme.of(context).textTheme.labelLarge),
                     ),
+                    const SizedBox(height: 8),
+                    _PinBoxes(
+                      length: 6,
+                      autofocus: true,
+                      onChanged: (v) {
+                        setState(() => _pinValue = v);
+                        if (v.length == 6) _submit();
+                      },
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     SizedBox(
                       width: double.infinity,
@@ -245,7 +268,7 @@ class _PinUnlockState extends State<_PinUnlock> {
       _checking = true;
       _error = null;
     });
-    final ok = await AppDb.instance.verifyPin(_pin.text);
+    final ok = await AppDb.instance.verifyPin(_pinValue);
     if (!mounted) return;
     if (ok) {
       context.go('/home');
@@ -255,6 +278,121 @@ class _PinUnlockState extends State<_PinUnlock> {
         _error = 'Incorrect PIN';
       });
     }
+  }
+}
+
+class _PinBoxes extends StatefulWidget {
+  final int length;
+  final bool autofocus;
+  final ValueChanged<String>? onChanged;
+  const _PinBoxes({required this.length, this.onChanged, this.autofocus = false});
+
+  @override
+  State<_PinBoxes> createState() => _PinBoxesState();
+}
+
+class _PinBoxesState extends State<_PinBoxes> {
+  late final List<TextEditingController> _controllers;
+  late final List<FocusNode> _nodes;
+  String _value = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = List.generate(widget.length, (_) => TextEditingController());
+    _nodes = List.generate(widget.length, (_) => FocusNode());
+    if (widget.autofocus && _nodes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _nodes.first.requestFocus());
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers) c.dispose();
+    for (final n in _nodes) n.dispose();
+    super.dispose();
+  }
+
+  void _recomputeValue() {
+    final buf = StringBuffer();
+    for (final c in _controllers) {
+      final t = c.text.trim();
+      if (t.isNotEmpty) buf.write(t);
+    }
+    _value = buf.toString();
+    widget.onChanged?.call(_value);
+  }
+
+  void _handlePaste(int index, String text) {
+    final digits = text.replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty) return;
+    for (int i = 0; i < widget.length; i++) {
+      final p = index + i;
+      if (p >= widget.length) break;
+      _controllers[p].text = i < digits.length ? digits[i] : '';
+    }
+    final next = (index + digits.length).clamp(0, widget.length - 1);
+    _nodes[next].requestFocus();
+    _recomputeValue();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const boxSize = 48.0;
+    final radius = BorderRadius.circular(10);
+    final borderColor = Theme.of(context).colorScheme.outlineVariant;
+    final activeColor = Theme.of(context).colorScheme.primary;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: List.generate(widget.length, (i) {
+        return SizedBox(
+          width: boxSize,
+          height: boxSize + 6,
+          child: TextField(
+            controller: _controllers[i],
+            focusNode: _nodes[i],
+            textAlign: TextAlign.center,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            maxLength: 1,
+            buildCounter: (_, {required currentLength, required isFocused, maxLength}) => const SizedBox.shrink(),
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(1),
+            ],
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.5),
+              contentPadding: EdgeInsets.zero,
+              border: OutlineInputBorder(borderRadius: radius, borderSide: BorderSide(color: borderColor)),
+              enabledBorder: OutlineInputBorder(borderRadius: radius, borderSide: BorderSide(color: borderColor)),
+              focusedBorder: OutlineInputBorder(borderRadius: radius, borderSide: BorderSide(color: activeColor, width: 2)),
+            ),
+            onChanged: (v) {
+              if (v.length > 1) {
+                _handlePaste(i, v);
+                return;
+              }
+              if (v.isEmpty) {
+                if (i > 0) {
+                  _nodes[i - 1].requestFocus();
+                  _controllers[i - 1].selection = TextSelection(baseOffset: 0, extentOffset: _controllers[i - 1].text.length);
+                }
+              } else {
+                if (i < widget.length - 1) {
+                  _nodes[i + 1].requestFocus();
+                } else {
+                  _nodes[i].unfocus();
+                }
+              }
+              _recomputeValue();
+            },
+          ),
+        );
+      }),
+    );
   }
 }
 
